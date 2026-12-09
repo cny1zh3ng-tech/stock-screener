@@ -1,0 +1,589 @@
+@import './tokens.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--fs-15);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+#app {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+/* 焦点：2px accent 焦点环，外偏移 2px */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* 数字：等宽数字字体，小数点对齐 */
+.num,
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+.up {
+  color: var(--up);
+}
+
+.down {
+  color: var(--down);
+}
+
+.flat {
+  color: var(--text-secondary);
+}
+
+.muted {
+  color: var(--text-secondary);
+}
+
+.tertiary {
+  color: var(--text-tertiary);
+}
+
+/* 页面布局 */
+.page {
+  padding: calc(var(--safe-top) + var(--s-3)) var(--page-x) calc(var(--s-7) + var(--safe-bottom));
+  max-width: 640px;
+  margin: 0 auto;
+  animation: page-in var(--dur-page) var(--ease);
+}
+
+.page--tab {
+  padding-bottom: calc(76px + var(--safe-bottom));
+}
+
+/* 一级 Tab 页面，且标签栏上方还有固定操作栏（筛选页）：
+   标签栏 56px + 操作栏约 70px，两段高度都要留出，否则最后一项被盖住且滚不到底 */
+.page--tab-bar {
+  padding-bottom: calc(144px + var(--safe-bottom));
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.section {
+  margin-bottom: var(--block);
+}
+
+.section-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 0 0 var(--s-3);
+  font-size: var(--fs-19);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.section-title small {
+  font-size: var(--fs-12);
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+.group-label {
+  margin: var(--s-5) 0 var(--s-2);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* 列表行：靠分隔线分层，不做卡片套卡片 */
+.rows {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: var(--row-h);
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--border-subtle);
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  transition: background-color var(--dur-micro) var(--ease);
+}
+
+button.row:active {
+  background: var(--bg-sunken);
+}
+
+.row__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.row__title {
+  font-size: var(--fs-15);
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row__sub {
+  margin-top: 2px;
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+}
+
+.row__aside {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.row__aside .num {
+  display: block;
+  font-size: var(--fs-15);
+}
+
+.row__aside .num + .num {
+  font-size: var(--fs-12);
+  margin-top: 2px;
+}
+
+/* 按钮 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tap-min);
+  padding: 0 var(--s-4);
+  border-radius: var(--radius-button);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  transition:
+    background-color var(--dur-micro) var(--ease),
+    opacity var(--dur-micro) var(--ease),
+    transform var(--dur-micro) var(--ease);
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-color);
+}
+
+.btn--block {
+  width: 100%;
+}
+
+.btn--danger {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: transparent;
+}
+
+.btn--sm {
+  min-height: var(--tap-min);
+  padding: 0 var(--s-3);
+  font-size: var(--fs-12);
+  font-weight: 500;
+}
+
+/* 禁用：降低透明度并配说明文字 */
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* chip */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: 32px;
+  padding: 0 var(--s-3);
+  border-radius: var(--radius-chip);
+  background: var(--bg-sunken);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  white-space: nowrap;
+}
+
+.chip--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 可点击的 chip（移除条件等）触控目标不小于 44pt */
+button.chip {
+  min-height: var(--tap-min);
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+/* 表单 */
+.field {
+  margin-bottom: var(--s-4);
+}
+
+.field__label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: var(--fs-15);
+  font-weight: 500;
+  margin-bottom: var(--s-2);
+}
+
+.field__hint {
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+  margin-top: var(--s-1);
+}
+
+.field__error {
+  font-size: var(--fs-12);
+  color: var(--danger);
+  margin-top: var(--s-1);
+}
+
+.input {
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: 0 var(--s-3);
+  border-radius: var(--radius-button);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--dur-micro) var(--ease);
+}
+
+.input:focus {
+  border-color: var(--accent);
+}
+
+.input--error {
+  border-color: var(--danger);
+}
+
+.input::placeholder {
+  color: var(--text-tertiary);
+  font-family: var(--font-sans);
+}
+
+.input-row {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+}
+
+.input-suffix {
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+/* 分段控件 */
+.segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: var(--s-1);
+  padding: var(--s-1);
+  border-radius: var(--radius-button);
+  background: var(--bg-sunken);
+}
+
+.segmented__item {
+  min-height: var(--tap-min);
+  border-radius: 8px;
+  font-size: var(--fs-15);
+  color: var(--text-secondary);
+  transition:
+    background-color var(--dur-micro) var(--ease),
+    color var(--dur-micro) var(--ease);
+}
+
+.segmented__item--active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* 提示条 */
+.notice {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--radius-button);
+  margin-bottom: var(--s-4);
+  font-size: var(--fs-12);
+  line-height: 1.4;
+}
+
+.notice--error {
+  background: var(--danger-soft);
+  color: var(--text-primary);
+}
+
+.notice--info {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.notice--warning {
+  background: var(--bg-sunken);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+}
+
+.notice__text {
+  flex: 1;
+}
+
+.notice__action {
+  min-height: var(--tap-min);
+  padding: 0 var(--s-3);
+  border-radius: 8px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+/* 骨架屏：形状与真实内容一致，不用转圈 */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-skeleton);
+  border-radius: 6px;
+  min-height: 12px;
+}
+
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, oklch(1 0 0 / 0.35), transparent);
+  animation: skeleton-wave 1.4s var(--ease) infinite;
+}
+
+@media (prefers-color-scheme: dark) {
+  .skeleton::after {
+    background: linear-gradient(90deg, transparent, oklch(1 0 0 / 0.08), transparent);
+  }
+}
+
+@keyframes skeleton-wave {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton--title {
+  height: 24px;
+  width: 40%;
+}
+
+.skeleton--text {
+  height: 15px;
+  width: 100%;
+}
+
+.skeleton--num {
+  height: 30px;
+  width: 120px;
+}
+
+.skeleton-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: var(--row-h);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: var(--s-3) 0;
+}
+
+.skeleton-row > *:first-child {
+  width: 40%;
+}
+
+.skeleton-row > *:last-child {
+  width: 20%;
+}
+
+/* 空状态 */
+.empty {
+  padding: var(--s-6) var(--s-4);
+  text-align: center;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.empty__title {
+  font-size: var(--fs-19);
+  font-weight: 600;
+  margin-bottom: var(--s-2);
+}
+
+.empty__desc {
+  font-size: var(--fs-15);
+  color: var(--text-secondary);
+  margin-bottom: var(--s-4);
+}
+
+/* 底部固定操作栏 */
+.bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  padding: var(--s-3) var(--page-x) calc(var(--s-3) + var(--safe-bottom));
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.bottom-bar__main {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 一级 Tab 页面（带底部标签栏）上的固定操作栏：抬到标签栏上方，避免被遮挡 */
+.bottom-bar--above-tabs {
+  bottom: calc(56px + var(--safe-bottom));
+  padding-bottom: var(--s-3);
+}
+
+/* 带底部操作栏的页面：内容底部留出操作栏的高度，最后一行不被遮挡 */
+.page--bar {
+  padding-bottom: calc(80px + var(--safe-bottom));
+}
+
+/* 工具类 */
+.flex {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.flex--between {
+  justify-content: space-between;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 尊重系统“减弱动态效果”：位移/缩放归零，只保留淡入淡出
+   （虚拟列表的定位位移不是动效，不能归零） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 150ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 150ms !important;
+    transform: none !important;
+  }
+  .vlist__window {
+    transform: translateY(var(--vlist-offset, 0px)) !important;
+  }
+  /* 开关状态与箭头方向靠 transform 表达，不属于动效 */
+  .toggle--on .toggle__knob {
+    transform: translateX(20px) !important;
+  }
+  .msf__chevron {
+    transform: rotate(90deg) !important;
+  }
+  .page {
+    animation-name: fade-only;
+  }
+  @keyframes fade-only {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  .skeleton::after {
+    animation: none;
+    transform: translateX(0);
+  }
+}

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-verify/
+.certs/
+__pycache__/
+*.pyc
+dist-verify-cooldown/
+dist-verify-tencent/
+dev-dist/
+.workbuddy/
+.env
+.env.*

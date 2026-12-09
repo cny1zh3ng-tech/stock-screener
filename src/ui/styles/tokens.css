@@ -1,0 +1,106 @@
+/*
+ * 设计令牌：色值按 PRD 设计规范（OKLCH 色板，明暗两套，跟随系统）
+ * 中性色带暖灰色调（色相 70~85），不用纯黑纯灰；暗色背景不用纯黑。
+ */
+:root {
+  /* 背景 */
+  --bg-base: oklch(0.975 0.008 85);
+  --bg-surface: oklch(0.99 0.005 85);
+  --bg-elevated: oklch(1 0 0);
+  --bg-sunken: oklch(0.945 0.01 85);
+  --bg-skeleton: oklch(0.92 0.012 80);
+
+  /* 文字 */
+  --text-primary: oklch(0.25 0.012 70);
+  --text-secondary: oklch(0.5 0.015 70);
+  --text-tertiary: oklch(0.62 0.012 75);
+  --text-on-color: oklch(0.99 0.005 85);
+
+  /* 分隔线 */
+  --border-subtle: oklch(0.9 0.012 80);
+  --border-strong: oklch(0.8 0.015 75);
+
+  /* 语义色：涨红跌绿；止盈红、止损绿 */
+  --up: oklch(0.62 0.2 27);
+  --down: oklch(0.6 0.15 150);
+  --up-soft: oklch(0.62 0.2 27 / 0.08);
+  --down-soft: oklch(0.6 0.15 150 / 0.08);
+  --accent: oklch(0.5 0.1 250);
+  --accent-soft: oklch(0.5 0.1 250 / 0.1);
+  --danger: oklch(0.55 0.19 25);
+  --danger-soft: oklch(0.55 0.19 25 / 0.1);
+  --warning: oklch(0.6 0.14 70);
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-base: oklch(0.17 0.006 70);
+    --bg-surface: oklch(0.205 0.007 70);
+    --bg-elevated: oklch(0.24 0.008 70);
+    --bg-sunken: oklch(0.15 0.006 70);
+    --bg-skeleton: oklch(0.26 0.008 70);
+
+    --text-primary: oklch(0.93 0.008 80);
+    --text-secondary: oklch(0.7 0.012 75);
+    --text-tertiary: oklch(0.58 0.01 75);
+    --text-on-color: oklch(0.99 0.005 85);
+
+    --border-subtle: oklch(0.28 0.01 70);
+    --border-strong: oklch(0.38 0.012 70);
+
+    --up: oklch(0.7 0.19 25);
+    --down: oklch(0.72 0.16 150);
+    --up-soft: oklch(0.7 0.19 25 / 0.12);
+    --down-soft: oklch(0.72 0.16 150 / 0.12);
+    --accent: oklch(0.72 0.1 250);
+    --accent-soft: oklch(0.72 0.1 250 / 0.15);
+    --danger: oklch(0.68 0.17 25);
+    --danger-soft: oklch(0.68 0.17 25 / 0.15);
+    --warning: oklch(0.72 0.12 75);
+
+    color-scheme: dark;
+  }
+}
+
+/* 间距：8px 基础，只用 4 / 8 / 12 / 16 / 24 / 32 / 48 */
+:root {
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --page-x: 16px;
+  --block: 24px;
+  --inset: 16px;
+}
+
+/* 字体：中文用系统中文字体；数字/代码/表格列用本地打包的 IBM Plex Mono */
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-12: 12px;
+  --fs-15: 15px;
+  --fs-19: 19px;
+  --fs-24: 24px;
+  --fs-30: 30px;
+  --fs-38: 38px;
+}
+
+/* 形状与动效 */
+:root {
+  --radius-card: 12px;
+  --radius-button: 10px;
+  --radius-chip: 999px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-micro: 150ms;
+  --dur-micro-max: 200ms;
+  --dur-page: 350ms;
+  --tap-min: 44px;
+  --row-h: 56px;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-top: env(safe-area-inset-top, 0px);
+}
