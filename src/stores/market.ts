@@ -643,6 +643,8 @@ export const useMarketStore = defineStore('market', () => {
     // 已经装过、当天已同步过季度财务，但还没有三大报表（升级到新版本后的第一次打开）：仍要补下载报表
     const needStatements = state.statements.size === 0
     if (!force && !initial && state.financeSyncDate === today && !needStatements) return
+    // 新的一天：报表“本次运行已下载过”的记录作废，最近 2 个报告期重新取一遍，补上这几天里新披露的公司
+    if (state.financeSyncDate !== today) state.statementSynced.clear()
     financeRunning = true
     try {
       const mostRecent = mostRecentQuarterEnd(today)
@@ -820,6 +822,23 @@ export const useMarketStore = defineStore('market', () => {
 
   /* ---------------- 定时刷新 ---------------- */
 
+  /**
+   * 用户主动刷新（主页右上角的“刷新”）：更新全市场行情，并补做每日一次的检查——
+   * 季度财务与三大报表当天还没同步过时一并同步，分红汇总等静态数据有新版本时一并更新。当天已同步过的直接跳过。
+   */
+  async function refreshNow(): Promise<boolean> {
+    const ok = await refreshMarket(true)
+    await syncDaily()
+    return ok
+  }
+
+  /** 每日一次的检查：季度财务、三大报表与静态数据包。应用在后台挂起时不会重新启动，所以除了启动时，回到前台与手动刷新时也要检查 */
+  async function syncDaily(): Promise<void> {
+    // 上一次同步有报告期失败时不再等第二天：这次补齐
+    await syncFinance(lastFinanceError.value !== null)
+    await syncStaticPack()
+  }
+
   function startTimer() {
     if (timer) return
     const tick = async () => {
@@ -840,6 +859,8 @@ export const useMarketStore = defineStore('market', () => {
     if (document.visibilityState !== 'visible') return
     // 冷却已到期（定时器可能在后台被浏览器延后）：先清掉“冷却中”的提示
     if (errorKind.value === 'cooldown' && !coolingDown.value) void settleAfterCooldown()
+    // 从后台回到前台（应用可能挂起了几天）：补做每日一次的检查，当天已做过时不会产生任何请求
+    void syncDaily()
     void refreshFast()
   }
 
@@ -888,6 +909,7 @@ export const useMarketStore = defineStore('market', () => {
     firstSync,
     refreshFast,
     refreshMarket,
+    refreshNow,
     ensureMarketFresh,
     syncFinance,
     syncStaticPack,

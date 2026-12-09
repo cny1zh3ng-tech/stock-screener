@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import EmptyState from '../components/EmptyState.vue'
 import NoticeBar from '../components/NoticeBar.vue'
@@ -10,8 +10,8 @@ import { useWatchStore } from '../../stores/watch'
 import { usePortfolioStore } from '../../stores/portfolio'
 import { useTemplateStore } from '../../stores/templates'
 import { useAlerts } from '../../composables/useAlerts'
+import { useToast } from '../../composables/useToast'
 import { alertDistanceText, alertTitle, type AlertEvent } from '../../core/alerts'
-import { ref } from 'vue'
 
 const router = useRouter()
 const market = useMarketStore()
@@ -19,6 +19,7 @@ const watch = useWatchStore()
 const portfolio = usePortfolioStore()
 const templates = useTemplateStore()
 const { events } = useAlerts()
+const toast = useToast()
 
 const nameOf = (code: string) => market.stockOf(code)?.name ?? code
 
@@ -40,6 +41,25 @@ const dataLabel = computed(() => {
 
 const closedRule = ref<AlertEvent | null>(null)
 
+const refreshing = ref(false)
+
+/** 右上角“刷新”：更新全市场行情，并补做当天还没做过的财务同步 */
+async function refreshNow() {
+  if (refreshing.value) return
+  refreshing.value = true
+  const ok = await market.refreshNow()
+  refreshing.value = false
+  if (!ok) toast.error(market.error || '行情更新失败，请稍后重试')
+  else if (market.lastFinanceError) toast.error(market.lastFinanceError)
+  else toast.success(market.quoteTimeLabel ? `行情已更新（${market.quoteTimeLabel}）` : '行情已更新')
+}
+
+const progressText = computed(() => {
+  const p = market.progress
+  if (!refreshing.value || !p) return null
+  return p.total > 1 ? `${p.label} ${p.done}/${p.total}` : p.label
+})
+
 async function applyTemplateAndGo(id: string) {
   await templates.apply(id)
   router.push('/results')
@@ -54,9 +74,15 @@ onMounted(() => {
   <main class="page page--tab">
     <header class="home-head">
       <h1 class="home-title">选股器</h1>
-      <span class="home-time num" aria-live="polite">{{ market.quoteTimeLabel ? `行情更新于 ${market.quoteTimeLabel} · ${market.quoteSourceLabel || '来源未知'}` : '尚未更新' }}</span>
+      <div class="home-head__side">
+        <span class="home-time num" aria-live="polite">{{ market.quoteTimeLabel ? `行情更新于 ${market.quoteTimeLabel} · ${market.quoteSourceLabel || '来源未知'}` : '尚未更新' }}</span>
+        <button type="button" class="btn btn--sm home-refresh" :disabled="refreshing" aria-label="刷新行情与财务数据" @click="refreshNow">
+          {{ refreshing ? '刷新中…' : '刷新' }}
+        </button>
+      </div>
     </header>
 
+    <NoticeBar v-if="progressText" kind="info" :text="progressText" />
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
     <NoticeBar v-else-if="market.sourceNotice" :kind="market.coolingDown ? 'warning' : 'info'" :text="market.sourceNotice" />
     <NoticeBar v-else-if="market.staticPackStale" kind="warning" :text="`分红数据生成于 ${market.dividendGeneratedAt ?? '未知'}，已超过 14 天，请在电脑上重新运行静态数据脚本`" />
@@ -180,8 +206,18 @@ onMounted(() => {
 .home-head {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
+  gap: var(--s-3);
   margin-bottom: var(--s-5);
+}
+.home-head__side {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.home-refresh {
+  flex-shrink: 0;
 }
 .home-title {
   font-size: var(--fs-24);
@@ -191,6 +227,7 @@ onMounted(() => {
 .home-time {
   font-size: var(--fs-12);
   color: var(--text-tertiary);
+  white-space: nowrap;
 }
 .link-btn {
   min-height: var(--tap-min);

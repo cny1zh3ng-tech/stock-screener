@@ -400,6 +400,25 @@ async function main() {
   }
   console.log(`✓ 00-首次打开后主页（已同步 ${STOCKS.length} 只模拟股票）`)
 
+  // 主页右上角的“刷新”：点击后按钮进入刷新中状态，完成后提示行情已更新，行情时间不早于点击前
+  {
+    const quoteTimeBefore = await evaluate(`document.querySelector('#app').__vue_app__.config.globalProperties.$pinia.state.value.market.quoteTime`)
+    const clicked = await evaluate(`(() => { const b = document.querySelector('.home-refresh'); if (!b) return false; b.click(); return true })()`)
+    if (!clicked) problems.push('主页缺少“刷新”按钮')
+    await sleep(300)
+    if (!(await text()).includes('刷新中')) problems.push('点击“刷新”后按钮没有进入刷新中状态')
+    let updated = false
+    for (let i = 0; i < 40 && !updated; i++) {
+      await sleep(300)
+      updated = (await text()).includes('行情已更新')
+    }
+    if (!updated) problems.push('点击“刷新”后没有提示“行情已更新”')
+    const quoteTimeAfter = await evaluate(`document.querySelector('#app').__vue_app__.config.globalProperties.$pinia.state.value.market.quoteTime`)
+    if (!(quoteTimeAfter >= quoteTimeBefore)) problems.push('点击“刷新”后行情时间没有更新')
+    if (!(await text()).includes('刷新')) problems.push('刷新完成后按钮没有恢复')
+    console.log('✓ 00b-主页刷新按钮')
+  }
+
   await checkPage('01-主页', '#/', ['提醒', '持仓', '筛选', '自选', '行情更新于'], 600)
 
   await checkPage('02-筛选器', '#/screen', ['筛选条件', '行情估值', 'PE(TTM)', '申万行业', '排除停牌股', '查看结果'], 1200)

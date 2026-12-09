@@ -129,8 +129,9 @@ function installFetch(
       if (ulistDropped) throw new TypeError('Failed to fetch')
       return new Response(JSON.stringify({ rc: 0, data: { diff: [{ f2: 1511.5, f3: 0.63, f12: '600519', f18: 1502, f20: 1.889e12, f115: 23 }] } }), HEADERS)
     }
+    // 季度财务与三大报表共用这个入口；三大报表的行需要带 SECUCODE 才会被识别为 A 股
     if (u.pathname.includes('/api/data/v1/get')) {
-      return new Response(JSON.stringify({ success: true, result: { pages: 1, count: 1, data: [{ SECURITY_CODE: '600519', REPORTDATE: '2026-09-30 00:00:00', TOTAL_OPERATE_INCOME: 1e11, PARENT_NETPROFIT: 1e10, WEIGHTAVG_ROE: 20, BPS: 100, BASIC_EPS: 8, NOTICE_DATE: '2026-10-25 00:00:00', DATEMMDD: '09-30' }] } }), HEADERS)
+      return new Response(JSON.stringify({ success: true, result: { pages: 1, count: 1, data: [{ SECURITY_CODE: '600519', SECUCODE: '600519.SH', TOTAL_ASSETS: 1e12, NETCASH_OPERATE: 2e10, REPORTDATE: '2026-09-30 00:00:00', TOTAL_OPERATE_INCOME: 1e11, PARENT_NETPROFIT: 1e10, WEIGHTAVG_ROE: 20, BPS: 100, BASIC_EPS: 8, NOTICE_DATE: '2026-10-25 00:00:00', DATEMMDD: '09-30' }] } }), HEADERS)
     }
     throw new TypeError('Failed to fetch')
   })
@@ -438,5 +439,60 @@ describe('启动时的同步顺序与失败分类', () => {
     expect(market.error).toBeNull()
     expect(market.quoteSource).toBe('eastmoney')
     expect(market.quoteSourceLabel).toBe('东方财富')
+  })
+})
+
+describe('手动刷新与跨天同步', () => {
+  /** 测试环境没有 DOM：用一个最小的 document 代替，让“回到前台”的事件能触发 */
+  function stubDocument() {
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
+  }
+
+  /** 已装好、当天已同步过财务的应用（行情与财务都在，启动时不会重新下载财务） */
+  async function bootSyncedApp() {
+    installFetch()
+    repo.loadBundle.mockResolvedValue(emptyBundle())
+    market = useMarketStore()
+    await market.init()
+    // 只统计启动之后的请求与写入
+    fetchMock.mockClear()
+    Object.values(repo).forEach((m) => m.mockClear())
+  }
+
+  it('主页“刷新”：更新全市场行情；当天财务已同步过，不重复请求', async () => {
+    await bootSyncedApp()
+    expect(market.finReportDate).toBe('2026-09-30') // 季度财务与三大报表已在本地
+    expect(await market.refreshNow()).toBe(true)
+    expect(requests(/clist/)).toBe(3)
+    expect(requests(/data\/v1/)).toBe(0)
+    expect(repo.replaceMarket).toHaveBeenCalledTimes(1)
+    expect(repo.replaceMarket.mock.calls[0][2]).toBe('eastmoney')
+  })
+
+  it('应用挂起到第二天后回到前台：自动补做当天的季度财务与三大报表同步', async () => {
+    // 应用里的“今天”按北京时间计算：用 UTC 时间构造，不受测试机器所在时区影响
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(Date.UTC(2026, 11, 9, 2, 0, 0)) })
+    try {
+      stubDocument()
+      await bootSyncedApp()
+      expect(market.financeSyncDate).toBe('2026-12-09')
+
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 10, 1, 30, 0)))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(market.financeSyncDate).toBe('2026-12-10'), { timeout: 5000 })
+      // 最近 2 个报告期：季度财务 2 次 + 三大报表 2 × 3 次
+      expect(requests(/data\/v1/)).toBe(8)
+      expect(repo.setStatementSyncDate).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('同一天内回到前台：财务不重复同步', async () => {
+    stubDocument()
+    await bootSyncedApp()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await new Promise((r) => setTimeout(r, 200))
+    expect(requests(/data\/v1/)).toBe(0)
   })
 })

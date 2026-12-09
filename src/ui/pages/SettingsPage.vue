@@ -115,7 +115,7 @@ const dataStatus = computed(() => ({
       <span class="st-row__label">行情刷新间隔</span>
       <SegmentedControl :options="refreshOptions" :model-value="String(settings.settings.refreshIntervalMin)" aria-label="行情刷新间隔" @update:model-value="setRefresh" />
     </div>
-    <p class="field__hint">交易时段内，自选与持仓行情按此间隔刷新；全市场行情只在进入筛选页且数据超过 5 分钟时刷新。</p>
+    <p class="field__hint">交易时段内，自选与持仓行情按此间隔自动刷新；全市场行情在进入筛选页且数据超过 5 分钟时自动刷新，也可以在主页右上角点“刷新”立即更新。季度财务与三大报表每天第一次打开时自动同步；分红汇总每月随应用更新。</p>
     <button type="button" class="row" :disabled="refreshingMarket" @click="refreshMarket">
       <span class="row__main"><span class="row__title">{{ refreshingMarket ? '正在更新全市场行情…' : '立即更新全市场行情' }}</span></span>
     </button>
