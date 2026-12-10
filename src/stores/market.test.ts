@@ -69,6 +69,7 @@ vi.mock('../data/sources/staticPack', () => ({
 
 import { useMarketStore } from './market'
 import { MARKET_PAGE_SIZE, QUOTE_COOLDOWN_MS, setQuoteCooldownUntil } from '../data/sources/eastmoney'
+import { todayString } from '../core/money'
 
 const HEADERS = { status: 200, headers: { 'Content-Type': 'application/json' } }
 const MOUTAI: StockBasic = { code: '600519', market: 1, name: '贵州茅台', isSt: false, listDate: '2001-08-27', board: 1 }
@@ -94,11 +95,11 @@ function txLine(code: string): string {
   return `v_sh${code}="${f.join('~')}~";`
 }
 
-/** 按接口返回桩数据；failClistPage 指定的页码模拟“连接被断开”（fetch 抛 TypeError） */
+/** 按接口返回桩数据；failClistPage 指定的页码模拟“连接被断开”（fetch 抛 TypeError）；failStatements 模拟数据中心对三大报表返回“数据为空” */
 function installFetch(
-  options: { total?: number; failClistPage?: number | null; ulistDropped?: boolean; tencentDropped?: boolean; tencentSkip?: string } = {},
+  options: { total?: number; failClistPage?: number | null; ulistDropped?: boolean; tencentDropped?: boolean; tencentSkip?: string; failStatements?: boolean } = {},
 ) {
-  const { total = MARKET_PAGE_SIZE * 3, failClistPage = null, ulistDropped = false, tencentDropped = false, tencentSkip = '' } = options
+  const { total = MARKET_PAGE_SIZE * 3, failClistPage = null, ulistDropped = false, tencentDropped = false, tencentSkip = '', failStatements = false } = options
   const clist = (page: number) => {
     const start = (page - 1) * MARKET_PAGE_SIZE
     const diff = Array.from({ length: Math.max(0, Math.min(MARKET_PAGE_SIZE, total - start)) }, (_, i) => ({
@@ -131,6 +132,9 @@ function installFetch(
     }
     // 季度财务与三大报表共用这个入口；三大报表的行需要带 SECUCODE 才会被识别为 A 股
     if (u.pathname.includes('/api/data/v1/get')) {
+      if (failStatements && String(u.searchParams.get('reportName')).startsWith('RPT_F10_FINANCE')) {
+        return new Response(JSON.stringify({ success: false, message: '返回数据为空', code: 9201 }), HEADERS)
+      }
       return new Response(JSON.stringify({ success: true, result: { pages: 1, count: 1, data: [{ SECURITY_CODE: '600519', SECUCODE: '600519.SH', TOTAL_ASSETS: 1e12, NETCASH_OPERATE: 2e10, REPORTDATE: '2026-09-30 00:00:00', TOTAL_OPERATE_INCOME: 1e11, PARENT_NETPROFIT: 1e10, WEIGHTAVG_ROE: 20, BPS: 100, BASIC_EPS: 8, NOTICE_DATE: '2026-10-25 00:00:00', DATEMMDD: '09-30' }] } }), HEADERS)
     }
     throw new TypeError('Failed to fetch')
@@ -494,5 +498,24 @@ describe('手动刷新与跨天同步', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     await new Promise((r) => setTimeout(r, 200))
     expect(requests(/data\/v1/)).toBe(0)
+  })
+
+  it('三大报表同步失败：不中断整次同步，给出提示，点“刷新”时重试并补上', async () => {
+    installFetch({ failStatements: true })
+    repo.loadBundle.mockResolvedValue(emptyBundle())
+    market = useMarketStore()
+    await market.init()
+    // 季度财务照常写入，全市场行情也照常取得；只有报表没有更新
+    expect(market.status).toBe('ready')
+    expect(repo.putFinQuarters).toHaveBeenCalled()
+    expect(repo.putFinStatements).not.toHaveBeenCalled()
+    expect(market.lastFinanceError).toMatch(/^财务报表更新失败/)
+    expect(market.financeSyncDate).toBe(todayString())
+
+    fetchMock.mockClear()
+    installFetch()
+    expect(await market.refreshNow()).toBe(true)
+    expect(repo.putFinStatements).toHaveBeenCalledTimes(6) // 首次安装需要 6 个报告期
+    expect(market.lastFinanceError).toBeNull()
   })
 })

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BoardInfo, Indicator, Quote, StockBasic } from '../types'
 import { SW_UNCLASSIFIED } from '../types'
+import { formatPrice } from './money'
 import { buildSnapshot, emptyConditions, explainConditions, hasColumnData, resultRow, runFilter, sortRows, type ScreenConditions, type Snapshot } from './screener'
 
 const Y = (yuan: number) => Math.round(yuan * 10000)
@@ -137,6 +138,15 @@ describe('筛选引擎', () => {
     expect(result.peTtm).toBeNull() // 界面显示「—」
     // 不启用 PE 条件时不统计
     expect(runFilter(snap, emptyConditions()).excluded.lossMaking).toBe(0)
+  })
+
+  it('结果行的现价按万分之一元给出，格式化后与行情里的价格一致（快照里按元存，不能直接拿去显示）', () => {
+    const snap = makeSnapshot()
+    const i = snap.index.get('600005')!
+    const result = resultRow(snap, i)
+    expect(result.price).toBe(Y(10))
+    expect(formatPrice(result.price)).toBe('10.00')
+    expect(snap.columns.price[i]).toBe(10)
   })
 
   it('5,900 行 × 8 个数值条件 + 排序在 50ms 内完成', () => {

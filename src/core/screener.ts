@@ -467,7 +467,7 @@ export function sortRows(s: Snapshot, rows: Uint32Array | number[], field: SortF
   return Uint32Array.from(arr)
 }
 
-/** 结果行展示数据 */
+/** 结果行展示数据（现价与涨跌幅等字段均为界面格式化函数要求的单位：现价为万分之一元） */
 export interface ResultRow {
   i: number
   code: string
@@ -490,11 +490,13 @@ export function resultRow(s: Snapshot, i: number): ResultRow {
   }
   /** 亏损股的 PE 显示「—」（PRD 第 9 章：亏损时显示「—」） */
   const pe = f('peTtm')
+  // 快照里的现价按“元”存（区间条件用元）；界面按“万分之一元”格式化，这里换算回去
+  const price = f('price')
   return {
     i,
     code: s.codes[i],
     name: s.names[i],
-    price: f('price'),
+    price: price === null ? null : Math.round(price * 10000),
     changePct: f('changePct'),
     peTtm: pe !== null && isLossMakingPe(pe) ? null : pe,
     payout: f('payout'),

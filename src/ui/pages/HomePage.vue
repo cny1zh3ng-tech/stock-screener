@@ -84,6 +84,7 @@ onMounted(() => {
 
     <NoticeBar v-if="progressText" kind="info" :text="progressText" />
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
+    <NoticeBar v-else-if="market.lastFinanceError" kind="warning" :text="market.lastFinanceError" action-text="重试" @action="refreshNow" />
     <NoticeBar v-else-if="market.sourceNotice" :kind="market.coolingDown ? 'warning' : 'info'" :text="market.sourceNotice" />
     <NoticeBar v-else-if="market.staticPackStale" kind="warning" :text="`分红数据生成于 ${market.dividendGeneratedAt ?? '未知'}，已超过 14 天，请在电脑上重新运行静态数据脚本`" />
 

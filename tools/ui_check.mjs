@@ -505,6 +505,9 @@ async function main() {
   await clickText('button', '查看结果', 1000)
   t = await text()
   problems.push(has(t, '筛选结果'), has(t, '共 '))
+  // 结果行的现价：模拟数据的价格都带小数（例如 3.25），显示成 0.00 说明单位换算错了
+  const rowPrices = await evaluate(`[...document.querySelectorAll('.rrow .rrow__line > .num')].slice(0, 20).map((e) => e.textContent.trim())`)
+  if (!rowPrices.length || rowPrices.some((p) => p === '0.00')) problems.push(`结果行的现价显示不对：${rowPrices.slice(0, 5).join(' / ')}`)
   await shot('03-筛选结果-PE不超过30')
   console.log('✓ 03-筛选结果-PE不超过30')
 

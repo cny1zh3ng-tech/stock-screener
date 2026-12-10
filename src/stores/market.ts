@@ -48,6 +48,9 @@ export interface MarketProgress {
 /** 全市场行情超过该时长未刷新，进入筛选页时触发刷新 */
 export const MARKET_TTL_MS = 5 * 60 * 1000
 
+/** 自动重试每日数据（季度财务、三大报表）的最小间隔 */
+export const DAILY_RETRY_MS = 10 * 60 * 1000
+
 const QUOTE_SOURCE_LABEL: Record<QuoteSource, string> = { eastmoney: '东方财富', tencent: '腾讯' }
 
 /** 失败来自备用行情来源（腾讯）：保留旧数据并提示，不触发东方财富的冷却逻辑 */
@@ -75,6 +78,8 @@ class MarketState {
   financeSyncDate: string | null = null
   /** 本次运行中已完整下载过的报告期（避免同一天内重复下载） */
   statementSynced = new Set<string>()
+  /** 最近一次自动检查每日数据的时间 */
+  dailyAttemptAt = 0
 }
 
 export const useMarketStore = defineStore('market', () => {
@@ -682,10 +687,19 @@ export const useMarketStore = defineStore('market', () => {
       financeSyncDate.value = today
       await repo.setFinanceSync(latestReport(), today)
       recomputeIndicators()
-      await syncStatements(initial || needStatements)
+      // 三大报表失败（数据中心偶发“返回数据为空”）不能让整次同步中断：季度财务已经更新，报表沿用上次数据并稍后重试
+      let statementFailed = false
+      try {
+        await syncStatements(initial || needStatements)
+      } catch (err) {
+        statementFailed = true
+        logError('finance_statements', describe(err))
+      }
       rebuildSnapshot()
       if (failures > 0 && collected.length === 0) {
         lastFinanceError.value = initial ? '季度财务同步失败，请检查网络后重试' : '今日财务数据更新失败，沿用上次数据'
+      } else if (statementFailed) {
+        lastFinanceError.value = '财务报表更新失败，沿用上次数据；稍后回到前台或点主页“刷新”会自动重试'
       } else {
         lastFinanceError.value = failures > 0 ? `部分报告期财务数据更新失败（${failures} 个），沿用上次数据` : null
       }
@@ -828,13 +842,16 @@ export const useMarketStore = defineStore('market', () => {
    */
   async function refreshNow(): Promise<boolean> {
     const ok = await refreshMarket(true)
-    await syncDaily()
+    await syncDaily(true)
     return ok
   }
 
   /** 每日一次的检查：季度财务、三大报表与静态数据包。应用在后台挂起时不会重新启动，所以除了启动时，回到前台与手动刷新时也要检查 */
-  async function syncDaily(): Promise<void> {
-    // 上一次同步有报告期失败时不再等第二天：这次补齐
+  async function syncDaily(manual = false): Promise<void> {
+    // 自动重试最多每 10 分钟一次，避免数据中心繁忙时频繁请求；用户点“刷新”不受此限制
+    if (!manual && Date.now() - state.dailyAttemptAt < DAILY_RETRY_MS) return
+    state.dailyAttemptAt = Date.now()
+    // 上一次同步有报告期或报表失败时不再等第二天：这次补齐
     await syncFinance(lastFinanceError.value !== null)
     await syncStaticPack()
   }
