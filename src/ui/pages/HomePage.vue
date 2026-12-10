@@ -47,16 +47,23 @@ const refreshing = ref(false)
 async function refreshNow() {
   if (refreshing.value) return
   refreshing.value = true
-  const ok = await market.refreshNow()
-  refreshing.value = false
-  if (!ok) toast.error(market.error || '行情更新失败，请稍后重试')
-  else if (market.lastFinanceError) toast.error(market.lastFinanceError)
-  else toast.success(market.quoteTimeLabel ? `行情已更新（${market.quoteTimeLabel}）` : '行情已更新')
+  try {
+    const ok = await market.refreshNow()
+    if (!ok) toast.error(market.error || '行情更新失败，请稍后重试')
+    else if (market.lastFinanceError) toast.error(market.lastFinanceError)
+    else toast.success(market.quoteTimeLabel ? `行情已更新（${market.quoteTimeLabel}）` : '行情已更新')
+  } catch (err) {
+    // 任何意外都不能让按钮停在“刷新中…”
+    toast.error(err instanceof Error ? err.message : '刷新失败，请稍后重试')
+  } finally {
+    refreshing.value = false
+  }
 }
 
 const progressText = computed(() => {
   const p = market.progress
-  if (!refreshing.value || !p) return null
+  // 用户点的“刷新”，或应用在后台自动同步财务时，都显示进度
+  if (!p || (!refreshing.value && !market.financeSyncing)) return null
   return p.total > 1 ? `${p.label} ${p.done}/${p.total}` : p.label
 })
 

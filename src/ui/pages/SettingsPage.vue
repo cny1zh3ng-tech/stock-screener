@@ -60,18 +60,37 @@ function setNear(v: string) {
 }
 
 async function refreshMarket() {
+  if (refreshingMarket.value) return
   refreshingMarket.value = true
-  const ok = await market.refreshMarket(true)
-  refreshingMarket.value = false
+  let ok = false
+  try {
+    ok = await market.refreshMarket(true)
+  } finally {
+    refreshingMarket.value = false
+  }
   toast[ok ? 'success' : 'error'](ok ? '行情已更新' : market.error || '行情更新失败')
 }
 
+/** 同步进度文字，例如“正在同步财务报表（2026 三季报 资产负债表） 3/14” */
+const syncProgressText = computed(() => {
+  const p = market.progress
+  if (!p) return ''
+  return p.total > 1 ? `${p.label} ${p.done}/${p.total}` : p.label
+})
+
 async function syncFinance() {
+  if (syncingFinance.value) return
   syncingFinance.value = true
-  await market.syncFinance(true, false)
-  syncingFinance.value = false
-  if (market.lastFinanceError) toast.error(market.lastFinanceError)
-  else toast.success('季度财务与三大报表已同步')
+  try {
+    await market.syncFinance(true, false)
+    if (market.lastFinanceError) toast.error(market.lastFinanceError)
+    else toast.success('季度财务与三大报表已同步')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '同步失败，请稍后重试')
+  } finally {
+    syncingFinance.value = false
+    market.progress = null
+  }
 }
 
 async function clearCache() {
@@ -120,7 +139,7 @@ const dataStatus = computed(() => ({
       <span class="row__main"><span class="row__title">{{ refreshingMarket ? '正在更新全市场行情…' : '立即更新全市场行情' }}</span></span>
     </button>
     <button type="button" class="row" :disabled="syncingFinance" @click="syncFinance">
-      <span class="row__main"><span class="row__title">{{ syncingFinance ? '正在同步季度财务…' : '立即同步季度财务' }}</span></span>
+      <span class="row__main"><span class="row__title">{{ syncingFinance ? (syncProgressText || '正在同步季度财务…') : '立即同步季度财务' }}</span></span>
     </button>
 
     <h2 class="group-label">提醒</h2>

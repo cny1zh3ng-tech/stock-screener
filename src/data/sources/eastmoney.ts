@@ -394,6 +394,32 @@ interface DatacenterResponse {
   result?: { pages?: number; count?: number; data?: Array<Record<string, unknown>> }
 }
 
+/**
+ * 数据中心不再提供的字段：接口返回“X返回字段不存在”时记下字段名 X，之后的请求不再带上它，
+ * 对应的指标按缺失处理。字段改名或下架时（如 2026-12-10 的应付债券）整张报表的同步不会因此中断。
+ */
+const droppedColumns = new Map<string, Set<string>>()
+
+/** 从“X返回字段不存在”的响应里取出字段名；其他失败返回 null */
+export function missingColumnOf(json: { success?: boolean; message?: string } | undefined): string | null {
+  if (!json || json.success !== false) return null
+  const m = /^([A-Z0-9_]+)返回字段不存在/.exec(json.message ?? '')
+  return m ? m[1] : null
+}
+
+/** 某个接口当前应请求的字段（去掉已被确认不存在的） */
+function liveColumns(key: string, columns: string[]): string[] {
+  const dropped = droppedColumns.get(key)
+  return dropped ? columns.filter((c) => !dropped.has(c)) : columns
+}
+
+/** 已被确认不存在、不再请求的字段（诊断用） */
+export function getDroppedColumns(key: string): string[] {
+  return [...(droppedColumns.get(key) ?? [])]
+}
+
+const MAX_DROPPED_COLUMNS = 8
+
 function datacenterUrl(reportName: string, columns: string, filter: string, page: number, pageSize: number, sortColumns: string): string {
   const params = new URLSearchParams({
     reportName,
@@ -478,7 +504,8 @@ export const STATEMENT_REPORTS: Record<StatementKind, { reportName: string; colu
       'SHORT_LOAN',
       'NONCURRENT_LIAB_1YEAR',
       'LONG_LOAN',
-      'BONDS_PAYABLE',
+      // 应付债券。2026-12-10 实测接口字段名为 BOND_PAYABLE（此前为 BONDS_PAYABLE，改名后旧请求整张报表失败）
+      'BOND_PAYABLE',
       'LEASE_LIAB',
     ],
   },
@@ -567,7 +594,7 @@ export function parseStatementRow(kind: StatementKind, d: Record<string, unknown
       totalLiabilities: cents(d.TOTAL_LIABILITIES),
       currentAssets: cents(d.TOTAL_CURRENT_ASSETS),
       currentLiab: cents(d.TOTAL_CURRENT_LIAB),
-      interestDebt: sumCents(d.SHORT_LOAN, d.NONCURRENT_LIAB_1YEAR, d.LONG_LOAN, d.BONDS_PAYABLE, d.LEASE_LIAB),
+      interestDebt: sumCents(d.SHORT_LOAN, d.NONCURRENT_LIAB_1YEAR, d.LONG_LOAN, d.BOND_PAYABLE ?? d.BONDS_PAYABLE, d.LEASE_LIAB),
     }
   }
   if (kind === 'income') {
@@ -611,17 +638,31 @@ export interface StatementPage {
 
 /** 某张报表在某个报告期的第 page 页 */
 export async function fetchStatementPage(kind: StatementKind, reportDate: string, page: number): Promise<StatementPage> {
-  const { reportName, columns } = STATEMENT_REPORTS[kind]
-  const url = datacenterUrl(reportName, columns.join(','), `(REPORT_DATE='${reportDate}')`, page, FIN_PAGE_SIZE, 'SECURITY_CODE')
-  const json = await getJson<DatacenterResponse>('statement', url, DATACENTER_RETRY)
-  const result = json?.result
-  if (!result || !Array.isArray(result.data)) throw new DataSourceError('statement', `报表 ${reportName} 报告期 ${reportDate} 响应缺少 result.data`)
-  const items: FinStatementPart[] = []
-  for (const d of result.data) {
-    const row = parseStatementRow(kind, d, reportDate)
-    if (row) items.push(row)
+  const { reportName, columns: allColumns } = STATEMENT_REPORTS[kind]
+  for (let attempt = 0; ; attempt++) {
+    const columns = liveColumns(kind, allColumns)
+    const url = datacenterUrl(reportName, columns.join(','), `(REPORT_DATE='${reportDate}')`, page, FIN_PAGE_SIZE, 'SECURITY_CODE')
+    const json = await getJson<DatacenterResponse>('statement', url, DATACENTER_RETRY)
+    // 字段不存在：去掉这个字段后重发（最多去掉 MAX_DROPPED_COLUMNS 个）
+    const missing = missingColumnOf(json)
+    if (missing && columns.includes(missing) && attempt < MAX_DROPPED_COLUMNS) {
+      let dropped = droppedColumns.get(kind)
+      if (!dropped) {
+        dropped = new Set()
+        droppedColumns.set(kind, dropped)
+      }
+      dropped.add(missing)
+      continue
+    }
+    const result = json?.result
+    if (!result || !Array.isArray(result.data)) throw new DataSourceError('statement', `报表 ${reportName} 报告期 ${reportDate} 响应缺少 result.data`)
+    const items: FinStatementPart[] = []
+    for (const d of result.data) {
+      const row = parseStatementRow(kind, d, reportDate)
+      if (row) items.push(row)
+    }
+    return { items, pages: num(result.pages) ?? 1, count: num(result.count) ?? items.length }
   }
-  return { items, pages: num(result.pages) ?? 1, count: num(result.count) ?? items.length }
 }
 
 /** 个股分红明细（含未实施，调用方按除权日过滤） */

@@ -265,6 +265,15 @@ export class Repository {
     await setMeta('statement_sync_date', syncDate)
   }
 
+  /** 三大报表的下载记录：键为“报告期|报表类型”，值为最近一次完整下载完成的日期（YYYY-MM-DD） */
+  async getStatementSynced(): Promise<Record<string, string>> {
+    return parseStatementSynced(await getMeta('statement_synced_json'))
+  }
+
+  async setStatementSynced(map: Record<string, string>): Promise<void> {
+    await setMeta('statement_synced_json', JSON.stringify(map))
+  }
+
   async putIndicators(list: Indicator[]): Promise<void> {
     await db.indicator.bulkPut(list)
   }
@@ -417,3 +426,17 @@ function chunks<T>(arr: T[], size: number): T[][] {
 }
 
 export const SW_UNCLASSIFIED_LABEL = SW_UNCLASSIFIED
+
+/** 本地库里保存的报表下载记录（JSON 字符串）→ 记录表；内容损坏或为空时返回空表 */
+export function parseStatementSynced(raw: string | null): Record<string, string> {
+  if (!raw) return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const isMark = (k: unknown, v: unknown): k is string =>
+      typeof k === 'string' && /^\d{4}-\d{2}-\d{2}\|(balance|income|cashflow)$/.test(k) && typeof v === 'string'
+    return Object.fromEntries(Object.entries(parsed).filter(([k, v]) => isMark(k, v)))
+  } catch {
+    return {}
+  }
+}

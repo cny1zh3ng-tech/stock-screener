@@ -51,6 +51,29 @@ export const MARKET_TTL_MS = 5 * 60 * 1000
 /** 自动重试每日数据（季度财务、三大报表）的最小间隔 */
 export const DAILY_RETRY_MS = 10 * 60 * 1000
 
+/** 披露期结束后，各报告期的报表每隔这么多天重新下载一次（补上期间新上市的股票与更正的数据） */
+export const STATEMENT_RECHECK_DAYS = 7
+
+/** 报表某一页请求失败后的重试等待（毫秒）；数据中心偶发“返回数据为空 / 服务器繁忙”，稍后重试通常可以恢复 */
+let statementRetryWaits = [3000, 8000]
+
+/** 测试用：替换报表页的重试等待时间 */
+export function setStatementRetryWaits(waits: number[]): void {
+  statementRetryWaits = waits
+}
+
+/** 报告期的法定披露截止日：过了这一天，这个报告期基本不会再有新的披露 */
+export function disclosureDeadline(reportDate: string): string {
+  const y = Number(reportDate.slice(0, 4))
+  const md = reportDate.slice(5)
+  if (md === '03-31') return `${y}-04-30`
+  if (md === '06-30') return `${y}-08-31`
+  if (md === '09-30') return `${y}-10-31`
+  return `${y + 1}-04-30`
+}
+
+const STATEMENT_LABEL: Record<StatementKind, string> = { balance: '资产负债表', income: '利润表', cashflow: '现金流量表' }
+
 const QUOTE_SOURCE_LABEL: Record<QuoteSource, string> = { eastmoney: '东方财富', tencent: '腾讯' }
 
 /** 失败来自备用行情来源（腾讯）：保留旧数据并提示，不触发东方财富的冷却逻辑 */
@@ -76,8 +99,8 @@ class MarketState {
   quoteTime: number | null = null
   quoteSource: QuoteSource | null = null
   financeSyncDate: string | null = null
-  /** 本次运行中已完整下载过的报告期（避免同一天内重复下载） */
-  statementSynced = new Set<string>()
+  /** 已完整下载的报表（键为“报告期|报表类型”，值为下载完成的日期）；保存在本地库里，应用被系统关闭后可以接着下载 */
+  statementSynced = new Map<string, string>()
   /** 最近一次自动检查每日数据的时间 */
   dailyAttemptAt = 0
 }
@@ -102,6 +125,8 @@ export const useMarketStore = defineStore('market', () => {
   const dividendGeneratedAt = ref<string | null>(null)
   const swReady = ref(false)
   const lastFinanceError = ref<string | null>(null)
+  /** 季度财务或三大报表正在后台同步（打开应用时或跨天后自动开始，不是用户点的“刷新”） */
+  const financeSyncing = ref(false)
   const staticPackStale = ref(false)
   const persistedStorage = ref<boolean | null>(null)
 
@@ -238,6 +263,7 @@ export const useMarketStore = defineStore('market', () => {
     const fins = await repo.allFinQuarters()
     groupFins(fins)
     state.statements = groupStatements(await repo.allFinStatements())
+    state.statementSynced = new Map(Object.entries(await repo.getStatementSynced()))
     // 启动时按当前的行情和财务数据重算一遍指标（只在内存里，不写库），
     // 避免上次保存的指标停留在旧行情上（例如上次行情没有总市值时 ROE 会算不出来）
     recomputeIndicators(undefined, false)
@@ -641,16 +667,25 @@ export const useMarketStore = defineStore('market', () => {
     financeLatestReport.value = latestReport()
   }
 
+  /** 三大报表是否已完整下载过：最近 6 个报告期的三张报表都有下载记录。否则按“首次下载”处理（没有记录的逐张补齐） */
+  function statementsComplete(): boolean {
+    for (const reportDate of quarterEnds(mostRecentQuarterEnd(todayString()), 6)) {
+      for (const kind of ['balance', 'income', 'cashflow']) {
+        if (!state.statementSynced.has(`${reportDate}|${kind}`)) return false
+      }
+    }
+    return state.statements.size > 0
+  }
+
   /** 每日首次打开更新季度财务；首次安装拉 8 个季度 */
   async function syncFinance(force: boolean, initial = false): Promise<void> {
     if (financeRunning) return
     const today = todayString()
-    // 已经装过、当天已同步过季度财务，但还没有三大报表（升级到新版本后的第一次打开）：仍要补下载报表
-    const needStatements = state.statements.size === 0
+    // 已经装过、当天已同步过季度财务，但三大报表还没有下载完整：仍要补下载报表
+    const needStatements = !statementsComplete()
     if (!force && !initial && state.financeSyncDate === today && !needStatements) return
-    // 新的一天：报表“本次运行已下载过”的记录作废，最近 2 个报告期重新取一遍，补上这几天里新披露的公司
-    if (state.financeSyncDate !== today) state.statementSynced.clear()
     financeRunning = true
+    financeSyncing.value = true
     try {
       const mostRecent = mostRecentQuarterEnd(today)
       const quarters = initial ? quarterEnds(mostRecent, 8) : quarterEnds(mostRecent, 2)
@@ -658,7 +693,7 @@ export const useMarketStore = defineStore('market', () => {
       let failures = 0
       for (const [qi, q] of quarters.entries()) {
         try {
-          const pages = await fetchQuarter(q, initial)
+          const pages = await fetchQuarter(q)
           collected.push(...pages)
           if (pages.length === 0 && initial) {
             // 该报告期尚无数据（例如刚进入新季度），跳过
@@ -703,68 +738,122 @@ export const useMarketStore = defineStore('market', () => {
       } else {
         lastFinanceError.value = failures > 0 ? `部分报告期财务数据更新失败（${failures} 个），沿用上次数据` : null
       }
+    } catch (err) {
+      // 写入本地库等意外错误：不能让同步中途抛出（主页的“刷新”会一直停在“刷新中”）
+      logError('finance_sync', describe(err), String((err as Error)?.stack ?? ''))
+      lastFinanceError.value = `财务数据同步出错（${describe(err)}），请稍后重试`
     } finally {
       financeRunning = false
+      financeSyncing.value = false
+    }
+  }
+
+  /** 某张报表在 day 那天下载过，今天是否需要重新下载：披露期内每天一次；之后每隔 STATEMENT_RECHECK_DAYS 天一次 */
+  function statementDue(reportDate: string, day: string, today: string): boolean {
+    if (today <= disclosureDeadline(reportDate)) return day !== today
+    return (Date.parse(today) - Date.parse(day)) / 86400000 >= STATEMENT_RECHECK_DAYS
+  }
+
+  const STATEMENT_KINDS: StatementKind[] = ['balance', 'income', 'cashflow']
+
+  async function persistStatementSynced(): Promise<void> {
+    try {
+      await repo.setStatementSynced(Object.fromEntries(state.statementSynced))
+    } catch (err) {
+      // 这只是“接着下载”用的记录，写不进去不影响已下载的数据
+      logError('statement_sync_mark', describe(err))
+    }
+  }
+
+  /** 报表某一页：偶发的“返回数据为空 / 服务器繁忙”稍后重试，最多 1 + 重试次数 次 */
+  async function fetchStatementPageWithRetry(kind: StatementKind, reportDate: string, page: number) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fetchStatementPage(kind, reportDate, page)
+      } catch (err) {
+        // 设备离线时不再重试
+        if (attempt >= statementRetryWaits.length || describe(err).includes('网络请求失败')) throw err
+        logError('statement_page_retry', `${reportDate} ${kind} 第 ${page} 页第 ${attempt + 1} 次失败：${describe(err)}`)
+        await sleep(statementRetryWaits[attempt])
+      }
     }
   }
 
   /**
-   * 三大报表：按报告期逐张报表取全市场。首次安装取最近 6 个报告期（TTM 需要去年同期与去年年报），
-   * 之后每日取最近 2 个报告期（补上当天新披露的公司）。已有数据的报告期不重复下载。
+   * 三大报表：按“报告期 × 报表类型”逐张取全市场。首次安装取最近 6 个报告期（TTM 需要去年同期与去年年报），
+   * 之后只看最近 2 个报告期：披露期内每天重新下载一次（补上当天新披露的公司），之后每周一次。
+   * 每张报表下载完就写入本地库并记下来；中途失败或应用被系统关闭，下次从没下载完的那张接着下载。
    */
   async function syncStatements(initial: boolean): Promise<void> {
-    const mostRecent = mostRecentQuarterEnd(todayString())
+    const today = todayString()
+    const mostRecent = mostRecentQuarterEnd(today)
     const wanted = quarterEnds(mostRecent, initial ? 6 : 2)
-    const todo = wanted.filter((d) => !state.statementSynced.has(d))
-    if (todo.length === 0) return
-    const kinds: StatementKind[] = ['balance', 'income', 'cashflow']
-    let done = 0
-    const total = todo.length * kinds.length
-    for (const reportDate of todo) {
-      const merged = new Map<string, FinStatementPart>()
-      for (const kind of kinds) {
-        if (initial) progress.value = { label: `正在同步财务报表（${reportTypeLabel(reportDate)}）`, done, total }
-        done += 1
-        const first = await fetchStatementPage(kind, reportDate, 1)
-        const items = [...first.items]
-        for (let p = 2; p <= first.pages; p++) {
-          const res = await fetchStatementPage(kind, reportDate, p)
-          items.push(...res.items)
-          await sleep(120)
-        }
-        for (const part of items) {
-          const prev = merged.get(part.code) ?? { code: part.code, reportDate: part.reportDate, noticeDate: part.noticeDate }
-          merged.set(part.code, { ...prev, ...part })
-        }
+    const todo: Array<[string, StatementKind]> = []
+    for (const reportDate of wanted) {
+      for (const kind of STATEMENT_KINDS) {
+        const day = state.statementSynced.get(`${reportDate}|${kind}`)
+        // 从未下载过的总是要下载；下载过的按披露期与间隔决定是否重新下载
+        if (!day || statementDue(reportDate, day, today)) todo.push([reportDate, kind])
       }
-      const rows = [...merged.values()] as unknown as FinStatement[]
-      for (const row of rows) {
-        const list = state.statements.get(row.code) ?? []
-        const idx = list.findIndex((r) => r.reportDate === row.reportDate)
-        if (idx >= 0) list[idx] = row
-        else list.push(row)
-        state.statements.set(row.code, list)
-      }
-      await repo.putFinStatements(rows)
-      state.statementSynced.add(reportDate)
-      await repo.setStatementSyncDate(todayString())
     }
+    if (todo.length === 0) return
+    let failed = 0
+    for (const [reportDate, kind] of todo) {
+      try {
+        await downloadStatement(reportDate, kind)
+      } catch (err) {
+        // 一张报表失败不影响后面的报表（没下载完的下次接着下载）
+        failed += 1
+        logError('finance_statements', `${reportDate} ${kind}: ${describe(err)}`)
+      }
+    }
+    if (failed > 0) throw new DataSourceError('statement', `${failed} 张报表下载失败`)
   }
 
-  async function fetchQuarter(reportDate: string, reportProgress: boolean): Promise<FinQuarter[]> {
+  /** 下载某张报表的全部页并写入本地库 */
+  async function downloadStatement(reportDate: string, kind: StatementKind): Promise<void> {
+    const label = `正在同步财务报表（${reportTypeLabel(reportDate)} ${STATEMENT_LABEL[kind]}）`
+    const parts: FinStatementPart[] = []
+    let pages = 1
+    for (let p = 1; ; p++) {
+      progress.value = { label, done: p - 1, total: pages }
+      const res = await fetchStatementPageWithRetry(kind, reportDate, p)
+      parts.push(...res.items)
+      pages = Math.max(1, res.pages)
+      if (p >= pages) break
+      await sleep(120)
+    }
+    progress.value = { label, done: pages, total: pages }
+    // 与本地已有的同一报告期的行合并：三张报表各自独立保存，一张失败不影响另外两张
+    const rows: FinStatement[] = []
+    for (const part of parts) {
+      const list = state.statements.get(part.code) ?? []
+      const at = list.findIndex((r) => r.reportDate === part.reportDate)
+      const row = { ...(at >= 0 ? list[at] : { code: part.code, reportDate: part.reportDate, noticeDate: part.noticeDate }), ...part } as FinStatement
+      if (at >= 0) list[at] = row
+      else list.push(row)
+      state.statements.set(part.code, list)
+      rows.push(row)
+    }
+    await repo.putFinStatements(rows)
+    state.statementSynced.set(`${reportDate}|${kind}`, todayString())
+    await persistStatementSynced()
+  }
+
+  async function fetchQuarter(reportDate: string): Promise<FinQuarter[]> {
     const first = await fetchFinQuarterPage(reportDate, 1)
     const items = [...first.items]
     const pages = Math.max(1, first.pages)
+    const label = `正在同步季度财务（${reportTypeLabel(reportDate)}）`
     for (let p = 2; p <= pages; p++) {
-      if (reportProgress) progress.value = { label: `正在同步季度财务（${reportTypeLabel(reportDate)}）`, done: p - 1, total: pages }
+      progress.value = { label, done: p - 1, total: pages }
       const res = await fetchFinQuarterPage(reportDate, p)
       items.push(...res.items)
       await sleep(100)
     }
-    if (reportProgress) progress.value = { label: `正在同步季度财务（${reportTypeLabel(reportDate)}）`, done: pages, total: pages }
+    progress.value = { label, done: pages, total: pages }
     return items
   }
-
   /* ---------------- 静态数据包 ---------------- */
 
   async function syncStaticPack(): Promise<void> {
@@ -841,9 +930,19 @@ export const useMarketStore = defineStore('market', () => {
    * 季度财务与三大报表当天还没同步过时一并同步，分红汇总等静态数据有新版本时一并更新。当天已同步过的直接跳过。
    */
   async function refreshNow(): Promise<boolean> {
-    const ok = await refreshMarket(true)
-    await syncDaily(true)
-    return ok
+    try {
+      const ok = await refreshMarket(true)
+      try {
+        await syncDaily(true)
+      } catch (err) {
+        logError('daily_sync', describe(err), String((err as Error)?.stack ?? ''))
+        lastFinanceError.value = `财务数据同步出错（${describe(err)}），请稍后重试`
+      }
+      return ok
+    } finally {
+      // 同步结束后清掉进度文字，避免残留的“正在同步……”让人误以为还在进行
+      progress.value = null
+    }
   }
 
   /** 每日一次的检查：季度财务、三大报表与静态数据包。应用在后台挂起时不会重新启动，所以除了启动时，回到前台与手动刷新时也要检查 */
@@ -917,6 +1016,7 @@ export const useMarketStore = defineStore('market', () => {
     dividendReadyLabel: computed(() => (dividendReady.value ? '已就绪' : '数据准备中')),
     swReady,
     lastFinanceError,
+    financeSyncing,
     finReady,
     finReportDate,
     staticPackStale,

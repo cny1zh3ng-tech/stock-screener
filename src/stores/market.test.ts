@@ -9,6 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { watch } from 'vue'
 import type { Quote, StockBasic } from '../types'
 import type { Repository } from '../data/repository'
 
@@ -35,6 +36,8 @@ const repo = vi.hoisted(() => {
     allFinStatements: vi.fn(async () => []),
     putFinStatements: fn(),
     setStatementSyncDate: fn(),
+    getStatementSynced: vi.fn(async () => ({})),
+    setStatementSynced: fn(),
     putIndicators: fn(),
     setFinanceSync: fn(),
     applySwIndustry: fn(),
@@ -67,9 +70,10 @@ vi.mock('../data/sources/staticPack', () => ({
   toDividendRecords: () => [],
 }))
 
-import { useMarketStore } from './market'
+import { setStatementRetryWaits, useMarketStore } from './market'
 import { MARKET_PAGE_SIZE, QUOTE_COOLDOWN_MS, setQuoteCooldownUntil } from '../data/sources/eastmoney'
 import { todayString } from '../core/money'
+import { quarterEnds } from '../core/indicators'
 
 const HEADERS = { status: 200, headers: { 'Content-Type': 'application/json' } }
 const MOUTAI: StockBasic = { code: '600519', market: 1, name: '贵州茅台', isSt: false, listDate: '2001-08-27', board: 1 }
@@ -97,9 +101,25 @@ function txLine(code: string): string {
 
 /** 按接口返回桩数据；failClistPage 指定的页码模拟“连接被断开”（fetch 抛 TypeError）；failStatements 模拟数据中心对三大报表返回“数据为空” */
 function installFetch(
-  options: { total?: number; failClistPage?: number | null; ulistDropped?: boolean; tencentDropped?: boolean; tencentSkip?: string; failStatements?: boolean } = {},
+  options: {
+    total?: number
+    failClistPage?: number | null
+    ulistDropped?: boolean
+    tencentDropped?: boolean
+    tencentSkip?: string
+    failStatements?: boolean
+    /** 只让指定类型的报表失败（其余照常返回） */
+    failStatementKind?: string | null
+    /** 三大报表每个报告期的总页数 */
+    statementPages?: number
+    /** 模拟数据中心字段改名：请求里带上 renameFrom 时返回“返回字段不存在” */
+    renameColumn?: string | null
+  } = {},
 ) {
-  const { total = MARKET_PAGE_SIZE * 3, failClistPage = null, ulistDropped = false, tencentDropped = false, tencentSkip = '', failStatements = false } = options
+  const {
+    total = MARKET_PAGE_SIZE * 3, failClistPage = null, ulistDropped = false, tencentDropped = false, tencentSkip = '',
+    failStatements = false, failStatementKind = null, statementPages = 1, renameColumn = null,
+  } = options
   const clist = (page: number) => {
     const start = (page - 1) * MARKET_PAGE_SIZE
     const diff = Array.from({ length: Math.max(0, Math.min(MARKET_PAGE_SIZE, total - start)) }, (_, i) => ({
@@ -132,10 +152,15 @@ function installFetch(
     }
     // 季度财务与三大报表共用这个入口；三大报表的行需要带 SECUCODE 才会被识别为 A 股
     if (u.pathname.includes('/api/data/v1/get')) {
-      if (failStatements && String(u.searchParams.get('reportName')).startsWith('RPT_F10_FINANCE')) {
+      const reportName = String(u.searchParams.get('reportName'))
+      if ((failStatements || (failStatementKind && reportName === `RPT_F10_FINANCE_G${failStatementKind.toUpperCase()}`)) && reportName.startsWith('RPT_F10_FINANCE')) {
         return new Response(JSON.stringify({ success: false, message: '返回数据为空', code: 9201 }), HEADERS)
       }
-      return new Response(JSON.stringify({ success: true, result: { pages: 1, count: 1, data: [{ SECURITY_CODE: '600519', SECUCODE: '600519.SH', TOTAL_ASSETS: 1e12, NETCASH_OPERATE: 2e10, REPORTDATE: '2026-09-30 00:00:00', TOTAL_OPERATE_INCOME: 1e11, PARENT_NETPROFIT: 1e10, WEIGHTAVG_ROE: 20, BPS: 100, BASIC_EPS: 8, NOTICE_DATE: '2026-10-25 00:00:00', DATEMMDD: '09-30' }] } }), HEADERS)
+      if (renameColumn && String(u.searchParams.get('columns')).split(',').includes(renameColumn)) {
+        return new Response(JSON.stringify({ success: false, message: `${renameColumn}返回字段不存在`, code: 9501 }), HEADERS)
+      }
+      const pages = reportName.startsWith('RPT_F10_FINANCE') ? statementPages : 1
+      return new Response(JSON.stringify({ success: true, result: { pages, count: 1, data: [{ SECURITY_CODE: '600519', SECUCODE: '600519.SH', TOTAL_ASSETS: 1e12, NETCASH_OPERATE: 2e10, REPORTDATE: '2026-09-30 00:00:00', TOTAL_OPERATE_INCOME: 1e11, PARENT_NETPROFIT: 1e10, WEIGHTAVG_ROE: 20, BPS: 100, BASIC_EPS: 8, NOTICE_DATE: '2026-10-25 00:00:00', DATEMMDD: '09-30' }] } }), HEADERS)
     }
     throw new TypeError('Failed to fetch')
   })
@@ -447,6 +472,8 @@ describe('启动时的同步顺序与失败分类', () => {
 })
 
 describe('手动刷新与跨天同步', () => {
+  // 报表页失败后的重试等待在测试里不等待
+  beforeEach(() => setStatementRetryWaits([0]))
   /** 测试环境没有 DOM：用一个最小的 document 代替，让“回到前台”的事件能触发 */
   function stubDocument() {
     vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
@@ -473,7 +500,15 @@ describe('手动刷新与跨天同步', () => {
     expect(repo.replaceMarket.mock.calls[0][2]).toBe('eastmoney')
   })
 
-  it('应用挂起到第二天后回到前台：自动补做当天的季度财务与三大报表同步', async () => {
+  /** 报表请求的“报告期|报表类型”列表 */
+  function statementRequests(): string[] {
+    return fetchMock.mock.calls
+      .map((c) => new URL(String(c[0])))
+      .filter((u) => String(u.searchParams.get('reportName')).startsWith('RPT_F10_FINANCE'))
+      .map((u) => `${String(u.searchParams.get('filter')).slice(14, 24)}|${String(u.searchParams.get('reportName')).replace('RPT_F10_FINANCE_', '')}|p${u.searchParams.get('pageNumber')}`)
+  }
+
+  it('应用挂起到第二天后回到前台：自动补做当天的季度财务同步；已过披露期的报表不重复下载', async () => {
     // 应用里的“今天”按北京时间计算：用 UTC 时间构造，不受测试机器所在时区影响
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(Date.UTC(2026, 11, 9, 2, 0, 0)) })
     try {
@@ -481,15 +516,164 @@ describe('手动刷新与跨天同步', () => {
       await bootSyncedApp()
       expect(market.financeSyncDate).toBe('2026-12-09')
 
+      // 三季报（10-31 截止）、半年报（8-31 截止）的披露期都已结束：第二天只更新季度财务
       vi.setSystemTime(new Date(Date.UTC(2026, 11, 10, 1, 30, 0)))
       document.dispatchEvent(new Event('visibilitychange'))
       await vi.waitFor(() => expect(market.financeSyncDate).toBe('2026-12-10'), { timeout: 5000 })
-      // 最近 2 个报告期：季度财务 2 次 + 三大报表 2 × 3 次
-      expect(requests(/data\/v1/)).toBe(8)
-      expect(repo.setStatementSyncDate).toHaveBeenCalledTimes(2)
+      expect(requests(/data\/v1/)).toBe(2)
+      expect(statementRequests()).toEqual([])
+      // 第 7 天起重新下载一次（补上新上市的公司）
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 15, 1, 30, 0)))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await new Promise((r) => setTimeout(r, 300))
+      expect(statementRequests()).toEqual([])
+
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 16, 1, 30, 0)))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(market.financeSyncDate).toBe('2026-12-16'), { timeout: 5000 })
+      await vi.waitFor(() => expect(statementRequests().length).toBe(6))
+      expect(repo.setStatementSynced).toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('披露期内跨天：每天重新下载最近 2 个报告期的报表，进度按页更新', async () => {
+    // 三季报披露期内（截止 10-31）
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(Date.UTC(2026, 9, 19, 2, 0, 0)) })
+    try {
+      stubDocument()
+      installFetch({ statementPages: 2 })
+      repo.loadBundle.mockResolvedValue(emptyBundle())
+      market = useMarketStore()
+      // 进度每次变化都记下来（同步刷新，避免轮询漏掉快速的变化）
+      const record = (into: string[]) => {
+        let lastSeen = ''
+        return () => {
+          const p = market.progress
+          const t = p ? `${p.label} ${p.done}/${p.total}` : ''
+          if (t && t !== lastSeen) {
+            lastSeen = t
+            into.push(t)
+          }
+        }
+      }
+      const seen: string[] = []
+      const stop1 = watch(() => [market.progress?.label, market.progress?.done, market.progress?.total], record(seen), { flush: 'sync' })
+      await market.init()
+      stop1()
+      fetchMock.mockClear()
+
+      vi.setSystemTime(new Date(Date.UTC(2026, 9, 20, 1, 30, 0)))
+      const seen2: string[] = []
+      const stop2 = watch(() => [market.progress?.label, market.progress?.done, market.progress?.total], record(seen2), { flush: 'sync' })
+      try {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.waitFor(() => expect(market.financeSyncDate).toBe('2026-10-20'), { timeout: 5000 })
+        await vi.waitFor(() => expect(statementRequests().length).toBe(6), { timeout: 5000 })
+      } finally {
+        stop2()
+      }
+      // 三季报在披露期内：每天重新下载（每张 2 页）；半年报已过披露期、昨天刚下载过，今天不重复下载
+      expect(statementRequests()).toHaveLength(6)
+      expect(statementRequests().every((r) => r.startsWith('2026-09-30|'))).toBe(true)
+      // 非首次下载时同样按页显示进度，不会长时间停在同一个数字上
+      const balancePages = seen2.filter((t) => t.includes('2026 三季报 资产负债表'))
+      // 第 1 页发出前还不知道总页数，先显示 0/1；拿到首页后按实际页数显示
+      expect(balancePages.slice(0, 3)).toEqual([
+        '正在同步财务报表（2026 三季报 资产负债表） 0/1',
+        '正在同步财务报表（2026 三季报 资产负债表） 1/2',
+        '正在同步财务报表（2026 三季报 资产负债表） 2/2',
+      ])
+      expect(seen).toContain('正在同步季度财务（2026 三季报） 1/1')
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 20000)
+
+  it('报表下载中断后：下次接着下载没完成的部分，不从头再来', async () => {
+    installFetch({ failStatementKind: 'income' })
+    repo.loadBundle.mockResolvedValue(emptyBundle())
+    market = useMarketStore()
+    await market.init()
+    expect(market.lastFinanceError).toMatch(/^财务报表更新失败/)
+    // 资产负债表、现金流量表各 6 张已下载并记下来；利润表全部失败，没有记录
+    expect(repo.putFinStatements).toHaveBeenCalledTimes(12)
+    const done = repo.setStatementSynced.mock.calls.at(-1)?.[0] as Record<string, string>
+    expect(done['2026-09-30|balance']).toBe(todayString())
+    expect(done['2026-09-30|cashflow']).toBe(todayString())
+    expect(Object.keys(done).filter((k) => k.endsWith('|income'))).toEqual([])
+
+    // 模拟应用被系统关闭后重新打开：下载记录从本地库读回
+    fetchMock.mockClear()
+    Object.values(repo).forEach((m) => m.mockClear())
+    repo.getStatementSynced.mockResolvedValueOnce(done)
+    installFetch()
+    setActivePinia(createPinia())
+    market = useMarketStore()
+    await market.init()
+    const kinds = statementRequests().map((r) => r.split('|')[1])
+    // 资产负债表、现金流量表全部跳过；只下载利润表的 6 个报告期
+    expect(kinds).toEqual(Array(6).fill('GINCOME'))
+    expect(repo.putFinStatements).toHaveBeenCalledTimes(6)
+    expect(market.lastFinanceError).toBeNull()
+  })
+
+  it('同步过程中保存季度财务出错：刷新照常结束，给出提示，不停在“刷新中”', async () => {
+    // 应用里的“今天”按北京时间计算：用 UTC 时间构造，不受测试机器所在时区影响
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(Date.UTC(2026, 11, 9, 2, 0, 0)) })
+    try {
+      stubDocument()
+      await bootSyncedApp()
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 10, 2, 0, 0)))
+      repo.putFinQuarters.mockRejectedValueOnce(new Error('写入本地库失败'))
+      expect(await market.refreshNow()).toBe(true)
+      expect(market.lastFinanceError).toMatch(/同步出错.*写入本地库失败/)
+      expect(market.progress).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('同步过程中写入报表出错：提示失败，进度清空；下次刷新补上没保存的报表', async () => {
+    // 应用里的“今天”按北京时间计算：用 UTC 时间构造，不受测试机器所在时区影响
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(Date.UTC(2026, 11, 9, 2, 0, 0)) })
+    try {
+      stubDocument()
+      await bootSyncedApp()
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 16, 2, 0, 0)))
+      repo.putFinStatements.mockRejectedValueOnce(new Error('写入本地库失败'))
+      expect(await market.refreshNow()).toBe(true)
+      expect(market.lastFinanceError).toMatch(/^财务报表更新失败/)
+      expect(market.progress).toBeNull()
+      // 6 张报表里第 1 张保存失败，其余 5 张照常保存
+      expect(repo.putFinStatements.mock.calls.length).toBe(6)
+
+      fetchMock.mockClear()
+      repo.putFinStatements.mockClear()
+      expect(await market.refreshNow()).toBe(true)
+      // 只补上保存失败的那一张
+      expect(statementRequests()).toHaveLength(1)
+      expect(repo.putFinStatements).toHaveBeenCalledTimes(1)
+      expect(market.lastFinanceError).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('数据中心字段改名：自动去掉不再存在的字段后继续下载', async () => {
+    installFetch({ renameColumn: 'BOND_PAYABLE' })
+    repo.loadBundle.mockResolvedValue(emptyBundle())
+    market = useMarketStore()
+    await market.init()
+    expect(market.lastFinanceError).toBeNull()
+    expect(repo.putFinStatements).toHaveBeenCalledTimes(18)
+    // 第一次请求带上了旧字段名被拒；之后不再带它，18 张报表全部下载成功
+    const balance = fetchMock.mock.calls
+      .map((c) => new URL(String(c[0])))
+      .filter((u) => String(u.searchParams.get('reportName')) === 'RPT_F10_FINANCE_GBALANCE')
+    expect(balance.filter((u) => String(u.searchParams.get('columns')).split(',').includes('BOND_PAYABLE'))).toHaveLength(1)
+    expect(balance.filter((u) => !String(u.searchParams.get('columns')).split(',').includes('BOND_PAYABLE'))).toHaveLength(6)
   })
 
   it('同一天内回到前台：财务不重复同步', async () => {
@@ -515,7 +699,55 @@ describe('手动刷新与跨天同步', () => {
     fetchMock.mockClear()
     installFetch()
     expect(await market.refreshNow()).toBe(true)
-    expect(repo.putFinStatements).toHaveBeenCalledTimes(6) // 首次安装需要 6 个报告期
+    expect(repo.putFinStatements).toHaveBeenCalledTimes(18) // 6 个报告期 × 3 张报表
     expect(market.lastFinanceError).toBeNull()
   })
-})
+
+
+  it('重新打开应用：下载记录从本地库读回，当天已下载过的报表不再下载', async () => {
+    await bootSyncedApp()
+    // 模拟本地库里已有的下载记录：最近 6 个报告期的三张报表都在今天下载过
+    const saved: Record<string, string> = {}
+    for (const d of quarterEnds('2026-09-30', 6)) for (const k of ['balance', 'income', 'cashflow']) saved[`${d}|${k}`] = todayString()
+    expect(Object.keys(saved)).toHaveLength(18)
+    fetchMock.mockClear()
+    Object.values(repo).forEach((m) => m.mockClear())
+    repo.getStatementSynced.mockResolvedValueOnce(saved)
+    installFetch()
+    setActivePinia(createPinia())
+    market = useMarketStore()
+    await market.init()
+    await new Promise((r) => setTimeout(r, 300))
+    expect(statementRequests()).toEqual([])
+    expect(market.financeSyncing).toBe(false)
+  })
+
+  it('重新打开应用：下载记录从本地库读回，当天已下载过的报表不再下载', async () => {
+    await bootSyncedApp()
+    // 模拟本地库里已有的下载记录：最近 6 个报告期的三张报表都在今天下载过
+    const saved: Record<string, string> = {}
+    for (const d of quarterEnds('2026-09-30', 6)) for (const k of ['balance', 'income', 'cashflow']) saved[`${d}|${k}`] = todayString()
+    expect(Object.keys(saved)).toHaveLength(18)
+    fetchMock.mockClear()
+    Object.values(repo).forEach((m) => m.mockClear())
+    repo.getStatementSynced.mockResolvedValueOnce(saved)
+    installFetch()
+    setActivePinia(createPinia())
+    market = useMarketStore()
+    await market.init()
+    await new Promise((r) => setTimeout(r, 300))
+    expect(statementRequests()).toEqual([])
+    expect(market.financeSyncing).toBe(false)
+  })
+
+  it('本地库里的报表下载记录能原样读回（键为“报告期|报表类型”）', async () => {
+    const actual = await vi.importActual<typeof import('../data/repository')>('../data/repository')
+    const saved = JSON.stringify({ '2026-09-30|balance': '2026-12-10', '2026-09-30|income': '2026-12-10', '2026-09-30|cashflow': '2026-12-10', '2025-12-31|balance': '2026-12-09' })
+    expect(actual.parseStatementSynced(saved)).toEqual(JSON.parse(saved))
+    // 内容损坏、为空或格式不对时按“没有记录”处理，不会报错
+    expect(actual.parseStatementSynced(null)).toEqual({})
+    expect(actual.parseStatementSynced('')).toEqual({})
+    expect(actual.parseStatementSynced('not json')).toEqual({})
+    expect(actual.parseStatementSynced('[1,2]')).toEqual({})
+    expect(actual.parseStatementSynced(JSON.stringify({ '2026-09-30': '2026-12-10', bad: 'x', '2026-09-30|other': '2026-12-10' }))).toEqual({})
+  })})
