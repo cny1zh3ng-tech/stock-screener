@@ -40,9 +40,9 @@ async function retry() {
   <BottomTabs v-if="showTabs" />
   <ToastHost />
 
-  <div v-if="firstSyncing || firstSyncFailed" class="boot" role="alert">
+  <div v-if="(firstSyncing || firstSyncFailed) && route.path !== '/screen'" class="boot" role="alert">
     <div class="boot__inner">
-      <h1 class="boot__title">选股器</h1>
+      <h1 class="boot__title">Hitting 好球区</h1>
       <template v-if="firstSyncFailed">
         <NoticeBar kind="error" :text="market.error || '无法连接数据源'" :action-text="market.errorActionText" @action="retry" />
         <p class="boot__hint">{{ market.errorHint }}</p>

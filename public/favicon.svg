@@ -1,6 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#f6f2ea"/>
-  <rect x="120" y="220" width="40" height="228" fill="#c93b2e"/>
-  <rect x="200" y="160" width="56" height="288" fill="#2b251f"/>
-  <rect x="296" y="120" width="48" height="328" fill="#2f8a5b"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254">
+  <rect width="1254" height="1254" fill="#fff"/>
+  <g fill="none" stroke="#cc0a13" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M126 626C405 621 666 417 745 128 M507 1115C611 836 854 648 1128 618"/>
+    <path d="M232 535Q240 578 221 617L269 657 M322 500Q343 547 331 587L384 624 M410 454Q434 493 432 542L490 572 M487 400Q516 432 520 481L582 502 M555 338Q585 371 595 412L664 424 M613 267Q648 300 661 339L732 337 M655 194Q691 218 711 247L772 241"/>
+    <path d="M484 1047L544 1041L577 1087 M526 948L591 949L633 1013 M583 858L651 863L681 935 M663 776L723 793L741 856 M748 701L801 724L814 796 M843 642L892 670L895 759 M938 595L982 633L976 715 M1036 560L1079 617L1057 688"/>
+  </g>
+  <circle cx="627" cy="627" r="505" fill="none" stroke="#081326" stroke-width="46"/>
 </svg>

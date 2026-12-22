@@ -30,7 +30,7 @@ const resyncing = ref(false)
 
 async function resync() {
   resyncing.value = true
-  await market.refreshMarket(true)
+  await market.refreshMarket()
   resyncing.value = false
 }
 

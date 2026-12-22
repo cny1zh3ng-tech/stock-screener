@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import StrikeZone from '../hitting/StrikeZone.vue'
+import QuickRanges from '../hitting/QuickRanges.vue'
 import NoticeBar from '../components/NoticeBar.vue'
 import RangeFilter, { type RangeInfo } from '../components/RangeFilter.vue'
 import MultiSelectField from '../components/MultiSelectField.vue'
@@ -18,6 +20,28 @@ import { SW_UNCLASSIFIED } from '../../types'
 const router = useRouter()
 const screen = useScreenStore()
 const market = useMarketStore()
+
+const zone = ref<InstanceType<typeof StrikeZone>>()
+const advanced = ref(false)
+const swinging = ref(false)
+let leaving = false
+onBeforeUnmount(() => { leaving = true })
+async function showResults() {
+  if (swinging.value || !resultCount.value) return
+  swinging.value = true
+  try {
+    await zone.value?.swing()
+    if (!leaving && resultCount.value) await router.push('/results')
+  } finally {
+    swinging.value = false
+  }
+}
+
+const progressLabel = computed(() => {
+  const p = market.progress
+  if (!p) return '正在读取行情数据，完成后即可筛选'
+  return p.total > 1 ? p.label + '  ' + p.done + '/' + p.total : p.label
+})
 
 const meta: Record<string, FieldMeta> = FIELD_META
 
@@ -40,9 +64,9 @@ function setUiRange(field: RangeField, v: { lo: number | null; hi: number | null
 
 const payoutDisabled = computed(() => !market.dividendReady)
 const payoutReason = '分红汇总数据准备中：请在电脑上运行静态数据脚本后刷新，该条件暂不可用'
-/** 备用行情来源（腾讯）不提供 60 日涨幅：快照里没有该数据时条件置灰 */
+/** 腾讯行情不提供 60 日涨幅：快照里没有该数据时条件置灰 */
 const chg60dDisabled = computed(() => !market.chg60dAvailable)
-const CHG60D_REASON = '备用行情来源暂不提供该数据'
+const CHG60D_REASON = '腾讯行情暂不提供该数据'
 const FIN_REASON = '财务报表尚未同步：请在设置中点击“同步财务数据”，或稍后重新打开应用'
 const FIN_EMPTY_REASON = '暂无该指标的数据（相关公司尚未披露，或数据源未提供）'
 
@@ -154,6 +178,11 @@ const chips = computed(() => {
   return out
 })
 
+// The three quick rows already show their thresholds. Keep the remaining filters visible.
+const visibleChips = computed(() => advanced.value ? chips.value : chips.value.filter(
+  chip => !['range:roe', 'range:peTtm', 'range:totalMv'].includes(chip.key),
+))
+
 function removeChip(key: string) {
   const c = screen.conditions
   if (key === 'st') c.st = 'all'
@@ -170,14 +199,11 @@ const sortLabelNow = computed(() => {
   return `${f} ${screen.sortDesc ? '↓' : '↑'}`
 })
 
-const resultCount = computed(() => screen.filterResult?.rows.length ?? 0)
-const excludedCount = computed(() => {
-  const e = screen.filterResult?.excluded
-  return e ? e.suspended + e.newStocks + e.conditions : 0
-})
+const totalCount = computed(() => market.status === 'ready' ? market.snapshot?.n ?? 0 : 0)
+const resultCount = computed(() => totalCount.value ? screen.filterResult?.rows.length ?? 0 : 0)
 
 onMounted(() => {
-  void market.ensureMarketFresh()
+  if (market.status === 'ready') void market.ensureMarketFresh()
 })
 
 /** 数据不可用的条件不允许保留在已生效的条件里（包括套用模板带进来的条件） */
@@ -203,27 +229,25 @@ function disabledForData(f: RangeField): boolean {
 
 <template>
   <main class="page page--tab page--tab-bar screener">
+    <StrikeZone ref="zone" :count="resultCount" :total="totalCount" />
+    <div class="sc-sheet" :inert="swinging || undefined">
     <header class="sc-head">
-      <h1 class="sc-title">筛选条件</h1>
-      <button type="button" class="sc-link" @click="router.push('/templates')">模板</button>
+      <h2 class="sc-title">已选条件　{{ chips.length }}</h2>
+      <button type="button" class="sc-link" :disabled="!totalCount" @click="router.push('/templates')">模板</button>
     </header>
 
-    <NoticeBar v-if="!market.snapshot" kind="info" :text="market.progress?.label ?? '正在读取行情数据，完成后即可筛选'" />
-    <NoticeBar v-else-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
-    <p v-if="market.snapshot && market.quoteTimeLabel" class="sc-source num tertiary">
-      行情来源：{{ market.quoteSourceLabel || '未知' }} · 更新于 {{ market.quoteTimeLabel }}
-      <template v-if="market.quoteSource === 'tencent'">（备用来源，60 日涨幅、上市日期与行业板块条件暂不可用）</template>
-    </p>
+    <NoticeBar v-if="market.status==='error' || market.error" kind="error" :text="market.error || '无法连接数据源'" :action-text="market.errorActionText" @action="market.status==='error' ? market.retryFromBoot() : market.retryLast()" />
+    <NoticeBar v-else-if="!market.snapshot || market.status==='loading'" kind="info" :text="progressLabel" />
+    <p v-if="market.status==='error'" class="sc-source">{{ market.errorHint }}</p>
 
-    <div v-if="chips.length" class="chip-row sc-chips" aria-label="已生效的条件">
-      <button v-for="c in chips" :key="c.key" type="button" class="chip chip--active" :aria-label="`移除条件 ${c.text}`" @click="removeChip(c.key)">
+    <div v-if="visibleChips.length" class="chip-row sc-chips" aria-label="已生效的条件">
+      <button v-for="c in visibleChips" :key="c.key" type="button" class="chip chip--active" :aria-label="`移除条件 ${c.text}`" @click="removeChip(c.key)">
         {{ c.text }} <span aria-hidden="true">×</span>
       </button>
-      <button type="button" class="sc-clear" @click="screen.reset()">清除全部条件</button>
     </div>
 
-    <div v-if="!market.snapshot" class="sc-loading" aria-busy="true">
-      <p class="tertiary">正在加载筛选条件…</p>
+    <div v-if="!market.snapshot || !totalCount" class="sc-loading" :aria-busy="market.status !== 'error'">
+      <p class="tertiary">{{ market.status === 'error' ? '暂无可用行情' : '正在加载筛选条件…' }}</p>
       <div class="skeleton skeleton--title"></div>
       <div class="skeleton skeleton--text"></div>
       <div class="skeleton skeleton--title"></div>
@@ -231,6 +255,9 @@ function disabledForData(f: RangeField): boolean {
     </div>
 
     <template v-else>
+      <QuickRanges :read="getUiRange" @change="setUiRange" />
+      <button type="button" class="sc-expand" :aria-expanded="advanced" aria-controls="all-fields" @click="advanced = !advanced">{{ advanced ? '收起全部条件　−' : '全部指标与板块　＋' }}</button>
+      <div v-if="advanced" id="all-fields">
       <div class="sc-tabs" role="tablist" aria-label="条件分类">
         <button
           v-for="m in MODULES"
@@ -320,20 +347,29 @@ function disabledForData(f: RangeField): boolean {
         label="排除上市不满一年的股票"
         :description="
           market.listDateUnknown > 0
-            ? `上市不足 365 天的股票默认不参与筛选。备用行情来源暂不提供上市日期：有 ${market.listDateUnknown} 只股票的上市日期未知，开启该开关时不会被排除。`
+            ? `上市不足 365 天的股票默认不参与筛选。腾讯行情暂不提供上市日期：有 ${market.listDateUnknown} 只股票的上市日期未知，开启该开关时不会被排除。`
             : '上市不足 365 天的股票默认不参与筛选'
         "
         @update:model-value="screen.excludeNew = $event"
       />
+      </div>
+      <p v-if="market.quoteTimeLabel" class="sc-source tertiary">
+        {{ market.quoteSourceLabel || '行情' }} · {{ market.quoteTimeLabel }} · 全市场 {{ market.snapshot.n.toLocaleString('en-US') }}
+        <template v-if="market.quoteSource === 'tencent'">（60 日涨幅、上市日期及东财行业等仅有历史缓存时可用）</template>
+      </p>
     </template>
+    <details class="sc-source tertiary">
+      <summary>动作与数据说明</summary>
+      <p>占比按筛选结果数除以当前快照中的全部股票数计算，含默认排除项。暂无结果时回到准备姿态。</p>
+      <p>占比越小，打者越靠近挥棒姿势。待机时圆圈随呼吸轻微收放，数值不受影响。棒球动画由即梦 AI 生成。</p>
+    </details>
+    </div>
 
     <div class="bottom-bar bottom-bar--above-tabs">
-      <div class="bottom-bar__main">
-        <span class="sc-count num">{{ resultCount }} 只</span>
-        <span class="sc-excluded">{{ resultCount === 0 && screen.breakdown.length ? '点“查看结果”查看原因为 0 的说明' : `已排除 ${excludedCount} 只` }}</span>
-      </div>
-      <button type="button" class="btn sc-sort" aria-label="更改排序" @click="sortOpen = true">排序 {{ sortLabelNow }}</button>
-      <button type="button" class="btn btn--primary sc-go" :disabled="!market.snapshot" :aria-disabled="!market.snapshot" :title="market.snapshot ? '' : '行情数据同步完成后才能查看结果'" @click="router.push('/results')">查看结果</button>
+      <button type="button" class="sc-clear" :disabled="!chips.length || swinging" @click="screen.reset()">重置</button>
+      <button type="button" class="btn sc-sort" aria-label="更改排序" :disabled="!totalCount || swinging" @click="sortOpen = true">{{ sortLabelNow }}</button>
+      <button v-if="totalCount && !resultCount" type="button" class="btn sc-go" @click="router.push('/results')">无结果 · 查看原因</button>
+      <button v-else type="button" class="btn btn--primary sc-go" :disabled="!resultCount || swinging" :aria-label="resultCount ? '查看结果' : '等待行情'" @click="showResults">{{ resultCount ? '查看结果　→' : '等待行情' }}</button>
     </div>
 
     <SortSheet v-model:open="sortOpen" />
@@ -341,6 +377,26 @@ function disabledForData(f: RangeField): boolean {
 </template>
 
 <style scoped>
+.screener {
+  --accent: #852c36;
+  --accent-soft: #852c3614;
+  padding: var(--safe-top) 0 calc(152px + var(--safe-bottom));
+  max-width: 462px;
+  background:var(--bg-surface);
+  min-height:100svh;
+}
+@media (prefers-color-scheme:dark) {.screener {--accent:#f19e9f;--accent-soft:#f19e9f1f}}
+.screener button:disabled {opacity:.55}
+.sc-sheet {position:relative;margin-top:-19px;padding:14px 5% 8px;border-radius:20px 20px 0 0;background:var(--bg-surface)}
+.sc-expand {display:block;width:100%;min-height:44px;margin-bottom:8px;color:var(--accent);font-weight:600;font-size:14px;border-top:1px solid var(--border-subtle)}
+.screener .bottom-bar {max-width:462px;margin:auto;gap:8px}
+.screener .sc-go {flex:1;white-space:nowrap;font-size:15px;padding:0 6px}
+.screener .sc-go.btn--primary {background:#852c36;border-color:#852c36;color:white}
+.screener .sc-sort {max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.sc-source {overflow-wrap:anywhere}
+.sc-source summary {cursor:pointer}
+@media(min-width:600px){.screener {margin-top:12px;border-radius:22px;overflow:clip}}
+
 .sc-tabs {
   display: flex;
   gap: 4px;
@@ -385,10 +441,10 @@ function disabledForData(f: RangeField): boolean {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: var(--s-2);
+  margin-bottom: 0;
 }
 .sc-title {
-  font-size: var(--fs-24);
+  font-size: 18px;
   font-weight: 700;
   margin: 0;
 }
@@ -406,6 +462,8 @@ function disabledForData(f: RangeField): boolean {
   margin-bottom: var(--s-2);
 }
 .sc-clear {
+  min-width:44px;
+  font-weight:600;
   min-height: var(--tap-min);
   color: var(--accent);
   font-size: var(--fs-12);
@@ -424,15 +482,6 @@ function disabledForData(f: RangeField): boolean {
 }
 .sc-st__label {
   font-weight: 500;
-}
-.sc-count {
-  font-size: var(--fs-19);
-  font-weight: 600;
-}
-.sc-excluded {
-  display: block;
-  font-size: var(--fs-12);
-  color: var(--text-tertiary);
 }
 .sc-sort {
   font-size: var(--fs-12);

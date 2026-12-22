@@ -47,7 +47,7 @@ export const FIELD_META: Record<RangeField, FieldMeta> = {
     digits: 1,
     scale: 1,
     formula: '总市值 ÷ 归母净利润 TTM；亏损（净利润 ≤ 0）为负值，不满足任何 PE 区间条件',
-    source: '东方财富公开行情接口（直接提供）',
+    source: '腾讯行情接口（直接提供）',
     frequency: '交易时段每 5 分钟',
   },
   payout: {
@@ -85,7 +85,7 @@ export const FIELD_META: Record<RangeField, FieldMeta> = {
     digits: 0,
     scale: 1e8,
     formula: '总股本 × 现价',
-    source: '东方财富公开行情接口',
+    source: '腾讯行情接口',
     frequency: '交易时段每 5 分钟',
   },
   changePct: {
@@ -97,7 +97,7 @@ export const FIELD_META: Record<RangeField, FieldMeta> = {
     digits: 2,
     scale: 1,
     formula: '(现价 − 昨收) ÷ 昨收 × 100%',
-    source: '东方财富公开行情接口',
+    source: '腾讯行情接口',
     frequency: '交易时段每 5 分钟',
   },
   turnover: {
@@ -109,7 +109,7 @@ export const FIELD_META: Record<RangeField, FieldMeta> = {
     digits: 2,
     scale: 1,
     formula: '成交量 ÷ 流通股本 × 100%',
-    source: '东方财富公开行情接口',
+    source: '腾讯行情接口',
     frequency: '交易时段每 5 分钟',
   },
   volumeRatio: {
@@ -121,7 +121,7 @@ export const FIELD_META: Record<RangeField, FieldMeta> = {
     digits: 2,
     scale: 1,
     formula: '当日每分钟平均成交量 ÷ 过去 5 个交易日每分钟平均成交量',
-    source: '东方财富公开行情接口',
+    source: '腾讯行情接口',
     frequency: '交易时段每 5 分钟',
   },
   chg60d: {
@@ -133,8 +133,8 @@ export const FIELD_META: Record<RangeField, FieldMeta> = {
     digits: 2,
     scale: 1,
     formula: '(现价 − 60 个交易日前收盘价) ÷ 60 个交易日前收盘价 × 100%',
-    source: '东方财富公开行情接口',
-    frequency: '交易时段每 5 分钟',
+    source: '历史缓存，腾讯未提供该字段',
+    frequency: '当前不更新',
   },
   ...FIN_FIELD_META,
 }

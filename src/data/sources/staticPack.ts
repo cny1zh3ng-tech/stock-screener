@@ -48,7 +48,7 @@ export interface StaticPackManifest {
   dividends_generated_at: string | null
 }
 
-/** stock_list.json：全市场股票清单（代码、市场、名称），首次安装且东方财富不可用时作为备用行情的股票清单 */
+/** stock_list.json：全市场股票清单（代码、市场、名称），首次安装时用于批量请求腾讯行情 */
 export interface StaticStockList {
   version: string
   generated_at?: string

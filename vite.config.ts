@@ -25,8 +25,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
-        name: 'A股选股器',
-        short_name: '选股器',
+        name: 'Hitting 好球区',
+        short_name: '好球区',
         description: '个人自用的 A 股数据筛选工具（不提供投资建议）',
         theme_color: '#f6f2ea',
         background_color: '#f6f2ea',
@@ -36,14 +36,14 @@ export default defineConfig({
         scope: './',
         lang: 'zh-CN',
         icons: [
-          { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-          { src: 'icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          { src: 'icons/icon-192.png?v=5', sizes: '192x192', type: 'image/png' },
+          { src: 'icons/icon-512.png?v=5', sizes: '512x512', type: 'image/png' },
+          { src: 'icons/icon-maskable-512.png?v=5', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       // Service Worker 只缓存应用外壳，不缓存接口响应与静态数据包（行情必须实时）
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,webp,mp4,woff2}'],
         runtimeCaching: [],
         navigateFallback: 'index.html',
       },

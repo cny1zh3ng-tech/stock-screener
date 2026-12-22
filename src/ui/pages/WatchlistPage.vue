@@ -60,7 +60,7 @@ async function confirmRemove() {
     </template>
 
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
-    <NoticeBar v-else-if="market.sourceNotice" :kind="market.coolingDown ? 'warning' : 'info'" :text="market.sourceNotice" />
+    <NoticeBar v-else-if="market.sourceNotice" kind="info" :text="market.sourceNotice" />
 
     <EmptyState
       v-if="!watch.items.length && !adding"

@@ -19,7 +19,7 @@ const tabs = [
 </script>
 
 <template>
-  <nav class="tabs" aria-label="主导航">
+  <nav class="tabs" :class="{ 'tabs--screen': route.path === '/screen' }" aria-label="主导航">
     <RouterLink
       v-for="t in tabs"
       :key="t.to"
@@ -52,6 +52,8 @@ const tabs = [
   max-width: 640px;
   margin: 0 auto;
 }
+.tabs--screen {--accent:#852c36;max-width:462px}
+@media (prefers-color-scheme:dark) {.tabs--screen {--accent:#f19e9f}}
 .tabs__item {
   display: flex;
   flex-direction: column;

@@ -63,7 +63,7 @@ const resyncing = ref(false)
 /** 代码不在行情数据里：直接刷新全市场（快路径只更新自选与持仓，补不进新股票） */
 async function resync() {
   resyncing.value = true
-  await market.refreshMarket(true)
+  await market.refreshMarket()
   resyncing.value = false
 }
 

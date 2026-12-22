@@ -64,7 +64,7 @@ async function refreshMarket() {
   refreshingMarket.value = true
   let ok = false
   try {
-    ok = await market.refreshMarket(true)
+    ok = await market.refreshMarket()
   } finally {
     refreshingMarket.value = false
   }
@@ -196,7 +196,7 @@ const dataStatus = computed(() => ({
 
     <h2 class="group-label">数据来源与免责声明</h2>
     <div class="legal">
-      <p>行情主要来自东方财富公开接口；东方财富限制访问时，行情改用腾讯公开行情接口作为备用来源（腾讯不提供上市日期、60 日涨幅、行业与板块归属，这些数据沿用本地上次同步的值）。季度业绩、分红明细与 PE 历史来自东方财富公开接口；申万一级行业映射、交易日历与全市场分红汇总由电脑上的 python3 脚本生成并随应用托管。</p>
+      <p>全市场、自选与持仓行情直接来自腾讯。腾讯未提供的上市日期、60 日涨幅、东财行业和地域等字段仅保留已有缓存，可能过时。季度业绩、三大报表与分红明细来自东方财富数据中心。申万一级行业映射、交易日历与全市场分红汇总由电脑上的 python3 脚本生成并随应用托管。</p>
       <p>股息支付率、ROE(TTM) 为按公式计算的指标，口径见各指标的 ⓘ 说明。东方财富与腾讯的接口都不是官方契约，字段或分页规则可能变化，数据可能延迟或缺失。</p>
       <p>本应用仅做数据筛选与盈亏计算，不提供任何投资建议；据此操作，风险自负。</p>
       <p class="tertiary">应用版本 0.1.0 · 仅本机存储，不上传任何个人数据</p>

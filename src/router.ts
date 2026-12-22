@@ -1,5 +1,8 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 
+// A fresh launch opens the strike zone. Keep explicit hashes, including #/ (dashboard).
+if (!window.location.hash) history.replaceState(history.state, '', '#/screen')
+
 /** Hash 路由：静态托管在任意子路径下都能直接打开，无需服务器重写规则 */
 export const router = createRouter({
   history: createWebHashHistory(),

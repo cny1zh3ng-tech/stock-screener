@@ -1,9 +1,6 @@
 /**
  * 行情同步状态机（store 层）：
- * - 东方财富串行分页中途连接被断开 → 立即停止、不写入、保留旧数据、进入冷却，本轮改用腾讯完成；
- * - 冷却期内不请求东方财富（clist、ulist），全市场行情与自选行情都走腾讯；
- * - 腾讯请求失败时保留旧数据并提示，不回到东方财富重试；
- * - 手动重试在 30 分钟内最多对东方财富放行一次。
+ * 全市场、自选与持仓只请求腾讯行情。断网时保留上次行情，财务报表独立同步。
  * 数据库与静态数据包用 mock 替代，fetch 用桩函数按 URL 返回数据。
  * 腾讯响应桩只用 ASCII 字符（GBK 与 ASCII 的编码相同），按请求的代码逐只生成一行。
  */
@@ -59,7 +56,7 @@ vi.mock('../data/repository', async () => {
   }
 })
 
-/** 静态股票清单：首次安装且东方财富不可用时，腾讯行情按这份清单取股票 */
+/** 静态股票清单：首次安装时，腾讯行情按这份清单取股票 */
 const STATIC_STOCKS = { version: 'test', items: Array.from({ length: MARKET_PAGE_SIZE * 3 }, (_, i) => ({ code: String(600000 + i), market: 1 as const, name: `股票${i}` })) }
 
 vi.mock('../data/sources/staticPack', () => ({
@@ -71,7 +68,7 @@ vi.mock('../data/sources/staticPack', () => ({
 }))
 
 import { setStatementRetryWaits, useMarketStore } from './market'
-import { MARKET_PAGE_SIZE, QUOTE_COOLDOWN_MS, setQuoteCooldownUntil } from '../data/sources/eastmoney'
+import { MARKET_PAGE_SIZE } from '../data/sources/eastmoney'
 import { todayString } from '../core/money'
 import { quarterEnds } from '../core/indicators'
 
@@ -99,12 +96,9 @@ function txLine(code: string): string {
   return `v_sh${code}="${f.join('~')}~";`
 }
 
-/** 按接口返回桩数据；failClistPage 指定的页码模拟“连接被断开”（fetch 抛 TypeError）；failStatements 模拟数据中心对三大报表返回“数据为空” */
+/** 按接口返回桩数据；failStatements 模拟数据中心对三大报表返回“数据为空” */
 function installFetch(
   options: {
-    total?: number
-    failClistPage?: number | null
-    ulistDropped?: boolean
     tencentDropped?: boolean
     tencentSkip?: string
     failStatements?: boolean
@@ -117,38 +111,15 @@ function installFetch(
   } = {},
 ) {
   const {
-    total = MARKET_PAGE_SIZE * 3, failClistPage = null, ulistDropped = false, tencentDropped = false, tencentSkip = '',
+    tencentDropped = false, tencentSkip = '',
     failStatements = false, failStatementKind = null, statementPages = 1, renameColumn = null,
   } = options
-  const clist = (page: number) => {
-    const start = (page - 1) * MARKET_PAGE_SIZE
-    const diff = Array.from({ length: Math.max(0, Math.min(MARKET_PAGE_SIZE, total - start)) }, (_, i) => ({
-      f2: 10 + (start + i) / 100,
-      f3: 1.2,
-      f12: String(600000 + start + i),
-      f13: 1,
-      f14: `股票${start + i}`,
-      f18: 9.9,
-      f20: 5e9,
-      f115: 15,
-    }))
-    return { rc: 0, data: { total, diff } }
-  }
   fetchMock.mockImplementation(async (url: string) => {
     const u = new URL(url)
     if (u.host === 'qt.gtimg.cn') {
       if (tencentDropped) throw new TypeError('Failed to fetch')
       const codes = u.pathname.replace(/^\/q=/, '').split(',').map((s) => s.slice(2)).filter((c) => c !== tencentSkip) // tencentSkip：模拟腾讯没有这只股票
       return new Response(new TextEncoder().encode(codes.map(txLine).join('\n')), { status: 200 })
-    }
-    if (u.pathname.includes('/clist/get')) {
-      const page = Number(u.searchParams.get('pn'))
-      if (page === failClistPage) throw new TypeError('Failed to fetch')
-      return new Response(JSON.stringify(clist(page)), HEADERS)
-    }
-    if (u.pathname.includes('/ulist.np/get')) {
-      if (ulistDropped) throw new TypeError('Failed to fetch')
-      return new Response(JSON.stringify({ rc: 0, data: { diff: [{ f2: 1511.5, f3: 0.63, f12: '600519', f18: 1502, f20: 1.889e12, f115: 23 }] } }), HEADERS)
     }
     // 季度财务与三大报表共用这个入口；三大报表的行需要带 SECUCODE 才会被识别为 A 股
     if (u.pathname.includes('/api/data/v1/get')) {
@@ -206,17 +177,16 @@ beforeEach(async () => {
 afterEach(() => {
   market?.stopTimer()
   vi.unstubAllGlobals()
-  setQuoteCooldownUntil(0)
 })
 
-describe('全市场行情：东方财富失败即停止并保留旧数据，本轮改用腾讯', () => {
-  it('第 3 页连接被断开：立即停止 clist，改用腾讯取得全市场行情，并进入 30 分钟冷却', async () => {
-    installFetch({ failClistPage: 3 })
+describe('全市场行情直连腾讯', () => {
+  it('首次安装只走腾讯，不进入冷却', async () => {
+    installFetch()
     repo.loadBundle.mockResolvedValue(emptyBundle())
     market = useMarketStore()
     await market.init()
 
-    expect(requests(/clist/)).toBe(3)
+    expect(requests(/clist/)).toBe(0)
     // 300 只清单在腾讯的单批上限内：一次请求
     expect(requests(/qt\.gtimg\.cn/)).toBe(1)
     expect(repo.replaceMarket).toHaveBeenCalledTimes(1)
@@ -226,51 +196,48 @@ describe('全市场行情：东方财富失败即停止并保留旧数据，本�
     expect(market.error).toBeNull()
     expect(market.quoteSource).toBe('tencent')
     expect(market.quoteSourceLabel).toBe('腾讯')
-    expect(market.coolingDown).toBe(true)
-    expect(repo.setQuoteCooldown).toHaveBeenCalledWith(expect.any(Number), 0)
-    const until = repo.setQuoteCooldown.mock.calls.at(-1)![0] as number
-    expect(until - Date.now()).toBeGreaterThan(QUOTE_COOLDOWN_MS - 5000)
-    expect(market.sourceNotice).toMatch(/^东方财富暂时限制访问，全市场行情将于 \d{2}:\d{2} 后自动重试；期间行情改用腾讯备用来源$/)
+    expect(repo.setQuoteCooldown).not.toHaveBeenCalled()
+    expect(market.sourceNotice).toBeNull()
     expect(market.chg60dAvailable).toBe(false)
     expect(market.listDateUnknown).toBe(300)
   })
 
-  it('冷却期内不请求东方财富：全市场刷新整轮走腾讯', async () => {
-    installFetch({ failClistPage: 3 })
+  it('连续刷新不请求东方财富：全市场刷新整轮走腾讯', async () => {
+    installFetch()
     repo.loadBundle.mockResolvedValue(emptyBundle())
     market = useMarketStore()
     await market.init()
     const before = fetchMock.mock.calls.length
-    expect(await market.refreshMarket(false)).toBe(true)
-    expect(await market.refreshMarket(false)).toBe(true)
+    expect(await market.refreshMarket()).toBe(true)
+    expect(await market.refreshMarket()).toBe(true)
     expect(await market.ensureMarketFresh()).toBeUndefined()
-    expect(requests(/clist/)).toBe(3) // 没有新增
+    expect(requests(/clist/)).toBe(0) // 没有新增
     expect(requests(/ulist/)).toBe(0)
     expect(requests(/qt\.gtimg\.cn/)).toBe(3) // 首次同步 1 次 + 两次刷新 2 次
     expect(fetchMock.mock.calls.length).toBe(before + 2)
     expect(repo.replaceMarket).toHaveBeenCalledTimes(3)
   })
 
-  it('冷却期内刷新时腾讯请求失败：保留旧数据，提示明确，不回到东方财富重试', async () => {
-    installFetch({ failClistPage: 3 })
+  it('刷新时腾讯请求失败：保留旧数据，提示明确，不回到东方财富重试', async () => {
+    installFetch()
     repo.loadBundle.mockResolvedValue(emptyBundle())
     market = useMarketStore()
     await market.init()
     const priceBefore = market.quoteOf('600000')?.price
     const timeBefore = market.quoteTime
 
-    installFetch({ failClistPage: 3, tencentDropped: true })
-    expect(await market.refreshMarket(false)).toBe(false)
-    expect(requests(/clist/)).toBe(3) // 没有回到东方财富
+    installFetch({ tencentDropped: true })
+    expect(await market.refreshMarket()).toBe(false)
+    expect(requests(/clist/)).toBe(0) // 没有回到东方财富
     expect(market.quoteOf('600000')?.price).toBe(priceBefore)
     expect(market.quoteTime).toBe(timeBefore)
     expect(market.errorKind).toBe('source')
-    expect(market.error).toMatch(/^腾讯备用行情更新失败，全市场行情暂未更新，正在显示 \d{2}:\d{2} 的行情$/)
+    expect(market.error).toMatch(/^腾讯行情更新失败，全市场行情暂未更新，正在显示 \d{2}:\d{2} 的行情$/)
     expect(repo.replaceMarket).toHaveBeenCalledTimes(1)
   })
 
-  it('已有数据时中途失败：腾讯行情覆盖行情项，旧行情不会被清空', async () => {
-    installFetch({ failClistPage: 2 })
+  it('已有数据时刷新：腾讯行情覆盖行情项，旧行情不会被清空', async () => {
+    installFetch()
     const bundle = emptyBundle()
     bundle.stocks.set('600519', MOUTAI)
     bundle.quotes.set('600519', OLD_QUOTE)
@@ -280,15 +247,14 @@ describe('全市场行情：东方财富失败即停止并保留旧数据，本�
     await market.init()
 
     expect(market.status).toBe('ready')
-    expect(await market.refreshMarket(false)).toBe(true)
-    expect(requests(/clist/)).toBe(2)
-    expect(market.coolingDown).toBe(true)
+    expect(await market.refreshMarket()).toBe(true)
+    expect(requests(/clist/)).toBe(0)
     expect(market.quoteOf('600519')).toMatchObject({ price: 100000, prevClose: 98000, changePct: 2.04, totalMv: 50100000000, peTtm: 12 })
     expect(market.quoteTime).toBeGreaterThan(1700000000000)
   })
 })
 
-describe('冷却期内全市场刷新走腾讯并保留本地已有字段', () => {
+describe('全市场刷新走腾讯并保留本地已有字段', () => {
   it('腾讯提供的项被覆盖；上市日期、60 日涨幅、东财行业、地域、概念保留本地值，本地没有的保持为空', async () => {
     const bundle = emptyBundle()
     bundle.stocks.set('600519', MOUTAI)
@@ -297,13 +263,12 @@ describe('冷却期内全市场刷新走腾讯并保留本地已有字段', () =
     bundle.quoteCooldownUntil = Date.now() + 10 * 60 * 1000
     bundle.quoteSource = 'eastmoney'
     repo.loadBundle.mockResolvedValue(bundle)
-    installFetch({ total: 1 })
+    installFetch()
     market = useMarketStore()
     await market.init()
-    expect(market.coolingDown).toBe(true)
     expect(market.quoteSource).toBe('eastmoney')
 
-    expect(await market.refreshMarket(false)).toBe(true)
+    expect(await market.refreshMarket()).toBe(true)
     expect(requests(/clist/)).toBe(0)
     expect(requests(/qt\.gtimg\.cn/)).toBe(1)
     const rows = repo.replaceMarket.mock.calls[0][0] as Array<Record<string, unknown>>
@@ -318,7 +283,7 @@ describe('冷却期内全市场刷新走腾讯并保留本地已有字段', () =
   })
 
   it('首次安装（本地没有股票）：清单取静态数据包 stock_list.json，腾讯没有的数据项为空而不是估算值', async () => {
-    installFetch({ failClistPage: 1 })
+    installFetch()
     repo.loadBundle.mockResolvedValue({ ...emptyBundle(), quoteCooldownUntil: Date.now() + 10 * 60 * 1000 })
     market = useMarketStore()
     await market.init()
@@ -336,57 +301,42 @@ describe('冷却期内全市场刷新走腾讯并保留本地已有字段', () =
 
 })
 
-describe('冷却期的手动重试', () => {
-  it('30 分钟内对东方财富最多放行一次：第二次点击不再请求 clist，改用腾讯完成更新', async () => {
-    installFetch({ failClistPage: 1 })
+describe('手动重试和升级', () => {
+  it('首次行情失败后重试直连腾讯，失败不阻塞后续重试', async () => {
+    installFetch({ tencentDropped: true })
     repo.loadBundle.mockResolvedValue(emptyBundle())
     market = useMarketStore()
     await market.init()
-    expect(market.coolingDown).toBe(true)
-
-    expect(await market.refreshMarket(true)).toBe(true)
-    expect(requests(/clist/)).toBe(2) // 首次同步 1 次 + 手动重试 1 次
-    expect(requests(/qt\.gtimg\.cn/)).toBe(2)
-    expect(market.manualRetryAvailable).toBe(false)
+    expect(market.status).toBe('error')
+    expect(repo.replaceMarket).not.toHaveBeenCalled()
+    expect(requests(/data\/v1/)).toBe(0)
+    installFetch()
+    await market.retryFromBoot()
+    expect(market.status).toBe('ready')
     expect(market.error).toBeNull()
-
-    expect(await market.refreshMarket(true)).toBe(true)
-    expect(requests(/clist/)).toBe(2)
-    expect(requests(/qt\.gtimg\.cn/)).toBe(3)
-    expect(repo.setQuoteCooldown).toHaveBeenLastCalledWith(expect.any(Number), expect.any(Number))
-    expect(repo.setQuoteCooldown.mock.calls.at(-1)![1]).toBeGreaterThan(0)
+    expect(requests(/qt\.gtimg\.cn/)).toBe(2)
+    expect(requests(/clist|ulist/)).toBe(0)
   })
 
-  it('重启后冷却状态从本地恢复，到期后清除', async () => {
+  it('忽略旧版本的冷却时间和提示，手动刷新不再探测东财', async () => {
     installFetch()
     const bundle = emptyBundle()
-    bundle.quoteCooldownUntil = Date.now() + 10 * 60 * 1000
-    bundle.lastMarketSyncError = '数据源暂时限制访问，将于 10:30 后自动重试，全市场行情暂不更新'
+    bundle.quoteCooldownUntil = Date.now() + 600000
+    bundle.lastMarketSyncError = '数据源暂时限制访问'
     repo.loadBundle.mockResolvedValue(bundle)
     market = useMarketStore()
     await market.init()
-    expect(market.coolingDown).toBe(true)
-    // 冷却期内首次同步改用腾讯并成功：不再显示“冷却中”的错误页，但来源标明是腾讯
-    expect(requests(/clist/)).toBe(0)
-    expect(requests(/qt\.gtimg\.cn/)).toBe(1)
-    expect(market.status).toBe('ready')
-    expect(market.error).toBeNull()
-    expect(market.quoteSource).toBe('tencent')
-    market.stopTimer()
-
-    setActivePinia(createPinia())
-    repo.loadBundle.mockResolvedValue({ ...emptyBundle(), quoteCooldownUntil: Date.now() - 1000 })
-    market = useMarketStore()
-    await market.init()
-    expect(market.coolingDown).toBe(false)
-    expect(repo.setQuoteCooldown).toHaveBeenCalledWith(0, 0)
-    expect(requests(/clist/)).toBe(3)
+    expect(await market.refreshMarket()).toBe(true)
+    expect(requests(/clist|ulist/)).toBe(0)
+    expect(requests(/qt\.gtimg\.cn/)).toBe(2)
+    expect(market.sourceNotice).toBeNull()
+    expect(repo.setQuoteCooldown).not.toHaveBeenCalled()
   })
 })
 
-describe('快路径回退到腾讯', () => {
+describe('自选和持仓直连腾讯', () => {
   beforeEach(async () => {
-    installFetch({ ulistDropped: true })
+    installFetch()
     const bundle = emptyBundle()
     bundle.stocks.set('600519', MOUTAI)
     bundle.stocks.set('600000', { ...MOUTAI, code: '600000', name: '浦发银行' })
@@ -398,9 +348,9 @@ describe('快路径回退到腾讯', () => {
     expect(market.status).toBe('ready')
   })
 
-  it('ulist 失败后改用腾讯（一次请求），行情正常更新，并进入冷却', async () => {
+  it('直接请求腾讯一次，行情正常更新', async () => {
     expect(await market.refreshFast()).toBe(true)
-    expect(requests(/ulist/)).toBe(1)
+    expect(requests(/ulist/)).toBe(0)
     expect(requests(/qt\.gtimg\.cn/)).toBe(1)
     expect(market.error).toBeNull()
     expect(market.quoteOf('600519')).toMatchObject(TX_QUOTE)
@@ -408,66 +358,62 @@ describe('快路径回退到腾讯', () => {
     expect(repo.mergeFastQuotes.mock.calls[0][2]).toBe('tencent')
     expect(market.quoteSource).toBe('tencent')
     expect(market.quoteTime).toBeGreaterThan(1700000000000)
-    expect(market.coolingDown).toBe(true)
-    expect(market.sourceNotice).toMatch(/^东方财富暂时限制访问，全市场行情将于 \d{2}:\d{2} 后自动重试；期间行情改用腾讯备用来源$/)
+    expect(market.sourceNotice).toBeNull()
   })
 
-  it('冷却期内再次刷新：不请求东方财富，只请求腾讯', async () => {
-    // 第一次刷新：ulist 被断开 → 腾讯，并进入冷却
+  it('再次刷新：不请求东方财富，只请求腾讯', async () => {
     expect(await market.refreshFast()).toBe(true)
-    expect(requests(/ulist/)).toBe(1)
+    expect(requests(/ulist/)).toBe(0)
     expect(requests(/qt\.gtimg\.cn/)).toBe(1)
-    // 第二次刷新（冷却中）：不再请求 ulist
     expect(await market.refreshFast()).toBe(true)
-    expect(requests(/ulist/)).toBe(1)
+    expect(requests(/ulist/)).toBe(0)
     expect(requests(/qt\.gtimg\.cn/)).toBe(2)
   })
 
-  it('腾讯请求也被断开：保留旧行情并明确提示，不回到东方财富重试', async () => {
-    installFetch({ ulistDropped: true, tencentDropped: true })
+  it('腾讯请求被断开：保留旧行情并明确提示，不回到东方财富重试', async () => {
+    installFetch({ tencentDropped: true })
     expect(await market.refreshFast()).toBe(false)
-    expect(requests(/ulist/)).toBe(1)
+    expect(requests(/ulist/)).toBe(0)
     expect(requests(/qt\.gtimg\.cn/)).toBe(1)
     expect(market.errorKind).toBe('source')
-    expect(market.error).toMatch(/^腾讯备用行情更新失败，自选与持仓行情暂未更新，正在显示 \d{2}:\d{2} 的行情$/)
+    expect(market.error).toMatch(/^腾讯行情更新失败，自选与持仓行情暂未更新，正在显示 \d{2}:\d{2} 的行情$/)
     expect(market.quoteOf('600519')?.price).toBe(OLD_QUOTE.price)
     expect(market.quoteTime).toBe(1700000000000)
     expect(repo.mergeFastQuotes).not.toHaveBeenCalled()
+    installFetch()
+    expect(await market.retryLast()).toBe(true)
+    expect(market.error).toBeNull()
+    expect(requests(/ulist/)).toBe(0)
   })
 
   it('腾讯未返回部分股票：未返回的沿用旧行情，并提示数量', async () => {
-    installFetch({ ulistDropped: true, tencentSkip: '600000' })
+    installFetch({ tencentSkip: '600000' })
     expect(await market.refreshFast(['600519', '600000'])).toBe(true)
     expect(requests(/qt\.gtimg\.cn/)).toBe(1)
-    expect(market.sourceNotice).toContain('腾讯备用行情未返回 1 只自选或持仓股票，沿用上次数据')
+    expect(market.sourceNotice).toContain('腾讯行情未返回 1 只自选或持仓股票，沿用上次数据')
     expect(market.quoteOf('600519')).toMatchObject(TX_QUOTE)
     expect(repo.mergeFastQuotes.mock.calls[0][0]).toEqual([TX_QUOTE])
   })
 })
 
 describe('启动时的同步顺序与失败分类', () => {
-  it('首次同步：季度财务先于全市场行情；HTTP 异常归类为数据源异常', async () => {
+  it('首次同步：先取腾讯行情，再同步财务', async () => {
     installFetch()
     repo.loadBundle.mockResolvedValue(emptyBundle())
     market = useMarketStore()
     await market.init()
     const paths = fetchMock.mock.calls.map((c) => new URL(String(c[0])).pathname)
-    // 静态数据包 → 8 个报告期的季度财务 + 6 个报告期 × 3 张报表（数据中心，共 8 + 18 = 26 次）→ 全市场行情（行情列表）依次进行，没有交错
-    const firstFin = paths.indexOf('/api/data/v1/get')
-    const lastFin = paths.lastIndexOf('/api/data/v1/get')
-    const firstClist = paths.indexOf('/api/qt/clist/get')
-    expect(firstFin).toBe(0)
+    expect(paths[0]).toMatch(/^\/q=/)
+    expect(paths.indexOf('/api/data/v1/get')).toBe(1)
     expect(requests(/data\/v1/)).toBe(26)
-    expect(lastFin).toBeLessThan(firstClist)
-    expect(paths.filter((p) => p === '/api/data/v1/get')).toHaveLength(26)
-    expect(requests(/clist/)).toBe(3)
+    expect(requests(/clist|ulist/)).toBe(0)
     expect(repo.replaceMarket).toHaveBeenCalledTimes(1)
     expect(repo.replaceMarket.mock.calls[0][0]).toHaveLength(300)
-    expect(repo.replaceMarket.mock.calls[0][2]).toBe('eastmoney')
+    expect(repo.replaceMarket.mock.calls[0][2]).toBe('tencent')
     expect(market.status).toBe('ready')
     expect(market.error).toBeNull()
-    expect(market.quoteSource).toBe('eastmoney')
-    expect(market.quoteSourceLabel).toBe('东方财富')
+    expect(market.quoteSource).toBe('tencent')
+    expect(market.quoteSourceLabel).toBe('腾讯')
   })
 })
 
@@ -494,10 +440,10 @@ describe('手动刷新与跨天同步', () => {
     await bootSyncedApp()
     expect(market.finReportDate).toBe('2026-09-30') // 季度财务与三大报表已在本地
     expect(await market.refreshNow()).toBe(true)
-    expect(requests(/clist/)).toBe(3)
+    expect(requests(/clist/)).toBe(0)
     expect(requests(/data\/v1/)).toBe(0)
     expect(repo.replaceMarket).toHaveBeenCalledTimes(1)
-    expect(repo.replaceMarket.mock.calls[0][2]).toBe('eastmoney')
+    expect(repo.replaceMarket.mock.calls[0][2]).toBe('tencent')
   })
 
   /** 报表请求的“报告期|报表类型”列表 */

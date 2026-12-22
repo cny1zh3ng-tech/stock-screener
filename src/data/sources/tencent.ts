@@ -1,8 +1,7 @@
 /**
- * 腾讯行情适配层（备用行情来源）—— 东财行情接口连接被断开或处于冷却期时使用。
+ * 腾讯行情适配层，全市场、自选与持仓均直接使用。
  *
  * 与 eastmoney.ts 的分工：业务代码只依赖这里导出的领域模型，腾讯返回的字段位置只出现在本文件。
- * 每一轮刷新只走一条来源链路（东方财富 → 腾讯），不在两个来源之间来回重试；
  * 本文件的请求一律不重试，失败即抛出，由调用方保留旧数据并提示。
  *
  * ============================ 接口（2026-12-09 10:22 用本机 Chrome 在页面内跨域 fetch 实测） ============================
@@ -226,7 +225,7 @@ async function fetchTencentQuotes<T>(
   return { items, missing }
 }
 
-/** 自选 / 持仓行情（东方财富快路径失败或冷却期时使用），通常一次请求即可 */
+/** 自选 / 持仓行情，通常一次请求即可 */
 export async function fetchTencentFastQuotes(
   stocks: Pick<StockBasic, 'code'>[],
   options: TencentFetchOptions = {},
@@ -238,7 +237,7 @@ export async function fetchTencentFastQuotes(
   )
 }
 
-/** 全市场行情（东方财富行情列表失败或冷却期时使用），股票清单由调用方提供 */
+/** 全市场行情，股票清单由调用方提供 */
 export async function fetchTencentMarketQuotes(codes: string[], options: TencentFetchOptions = {}): Promise<TencentParseResult<TencentMarketQuote>> {
   return fetchTencentQuotes(codes, parseTencentMarketQuotes, options)
 }

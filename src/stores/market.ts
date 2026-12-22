@@ -9,17 +9,11 @@ import { formatTime, todayString } from '../core/money'
 import { Repository } from '../data/repository'
 import { logError, logPerf, db } from '../data/db'
 import {
-  fetchFastQuotes,
-  fetchAllMarketPages,
   fetchFinQuarterPage,
   fetchStatementPage,
   DataSourceError,
-  isConnectionDropped,
   isOffline,
-  setQuoteCooldownUntil,
-  QUOTE_COOLDOWN_MS,
   sleep,
-  type FastQuote,
   type FinStatementPart,
   type MarketQuoteRow,
 } from '../data/sources/eastmoney'
@@ -36,8 +30,8 @@ import { useSettingsStore } from './settings'
 export type MarketStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 /** 行情失败的原因，决定提示文案与重试按钮：
- * cooldown=数据源按网络地址限制访问（冷却中）；offline=设备离线；incomplete=数据不完整；source=其他数据源异常 */
-export type MarketErrorKind = 'cooldown' | 'offline' | 'incomplete' | 'source' | null
+ * offline=设备离线；incomplete=数据不完整；source=其他数据源异常 */
+export type MarketErrorKind = 'offline' | 'incomplete' | 'source' | null
 
 export interface MarketProgress {
   label: string
@@ -76,11 +70,6 @@ const STATEMENT_LABEL: Record<StatementKind, string> = { balance: '资产负债�
 
 const QUOTE_SOURCE_LABEL: Record<QuoteSource, string> = { eastmoney: '东方财富', tencent: '腾讯' }
 
-/** 失败来自备用行情来源（腾讯）：保留旧数据并提示，不触发东方财富的冷却逻辑 */
-function isTencentError(err: unknown): boolean {
-  return err instanceof DataSourceError && err.api === 'tencent'
-}
-
 const repo = new Repository()
 
 class MarketState {
@@ -117,7 +106,7 @@ export const useMarketStore = defineStore('market', () => {
   /** 最近一次失败来自哪条路径，决定“重试”按钮走快路径还是全市场刷新 */
   const errorSource = ref<'fast' | 'market' | null>(null)
   const quoteTime = ref<number | null>(null)
-  /** 最近一次成功更新的行情来源：东方财富（主）或腾讯（东方财富限制访问时的备用来源） */
+  /** 最近一次成功更新的行情来源：腾讯，或旧版本缓存的来源 */
   const quoteSource = ref<QuoteSource | null>(null)
   const financeSyncDate = ref<string | null>(null)
   const financeLatestReport = ref<string | null>(null)
@@ -134,18 +123,12 @@ export const useMarketStore = defineStore('market', () => {
   let timer: ReturnType<typeof setInterval> | null = null
   let financeRunning = false
   let staticRunning = false
-  let cooldownTimer: ReturnType<typeof setTimeout> | null = null
-
-  /** 数据源冷却截止时间；null 表示不在冷却期 */
-  const cooldownUntil = ref<number | null>(null)
-  /** 最近一次“冷却期内手动重试”的时间：30 分钟内最多触发一次 */
-  const manualRetryAt = ref(0)
-  /** 非错误类的提示：备用来源未返回部分股票（沿用上次数据） */
+  /** 部分股票未返回时，保留本地数据并提示。 */
   const fastHint = ref<string | null>(null)
 
   const quoteTimeLabel = computed(() => (quoteTime.value ? formatTime(quoteTime.value) : null))
   const quoteSourceLabel = computed(() => (quoteSource.value ? QUOTE_SOURCE_LABEL[quoteSource.value] : ''))
-  /** 备用行情来源（腾讯）不提供 60 日涨幅：快照里所有股票的该指标都为空时，对应筛选条件置灰 */
+  /** 腾讯行情不提供 60 日涨幅：快照里所有股票的该指标都为空时，对应筛选条件置灰 */
   const chg60dAvailable = computed(() => (snapshot.value ? hasColumnData(snapshot.value, 'chg60d') : true))
   /** 三大报表数据是否已有（没有时财务报表条件置灰） */
   const finReady = computed(() => (snapshot.value ? hasStatementData(snapshot.value) : false))
@@ -159,32 +142,17 @@ export const useMarketStore = defineStore('market', () => {
   })
   /** 上市日期未知的股票数量；这些股票不受“排除上市不满一年”开关影响 */
   const listDateUnknown = computed(() => snapshot.value?.listDateUnknown ?? 0)
-  const coolingDown = computed(() => cooldownUntil.value !== null && Date.now() < cooldownUntil.value)
-  const cooldownLabel = computed(() => (cooldownUntil.value ? formatTime(cooldownUntil.value) : ''))
-  const manualRetryAvailable = computed(() => Date.now() - manualRetryAt.value >= QUOTE_COOLDOWN_MS)
-  /** 提示条按钮文案：冷却中显示“立即重试”；本次冷却期已手动重试过则不再显示按钮 */
-  const errorActionText = computed(() => (errorKind.value === 'cooldown' ? (manualRetryAvailable.value ? '立即重试' : '') : '重试'))
+  const errorActionText = '重试'
   /** 启动页（首次打开且没有行情）失败时的原因说明与下一步 */
   const errorHint = computed(() => {
     switch (errorKind.value) {
-      case 'cooldown':
-        return '东方财富按请求频率限制了行情接口，冷却时间到后会自动重试，通常可以恢复。期间行情改用腾讯备用来源更新（腾讯不提供上市日期、60 日涨幅、行业与板块归属，这些条件暂不可用）。如果长时间不恢复，可以换一个网络（例如手机流量）后再重试。请勿频繁点击重试，连续请求会延长限制时间。'
       case 'offline':
         return '设备当前没有连接网络。请连接 Wi-Fi 或移动数据后重试；已经同步到本机的数据不会丢失。'
       case 'incomplete':
         return '行情列表没有完整返回。为避免显示残缺的结果，本次没有写入，稍后重试即可。'
       default:
-        return '行情与财务数据来自东方财富公开接口。首次同步先下载基础数据与季度财务，最后更新全市场行情（约 60 次请求，需要 1 分钟以上）；已有行情时日常只更新自选与持仓，请勿连续点击重试。'
+        return '行情直接从腾讯获取。请检查网络连接，稍后重试。财务数据单独同步。'
     }
-  })
-  /** 非错误类的提示：冷却中（行情改走腾讯备用来源）、备用来源未返回部分股票（沿用上次数据） */
-  const sourceNotice = computed(() => {
-    const parts: string[] = []
-    if (coolingDown.value && errorKind.value !== 'cooldown') {
-      parts.push(`东方财富暂时限制访问，全市场行情将于 ${cooldownLabel.value} 后自动重试；期间行情改用腾讯备用来源`)
-    }
-    if (fastHint.value) parts.push(fastHint.value)
-    return parts.join('；') || null
   })
   const isTradingNow = computed(() => (typeof document !== 'undefined' && isTradingTime(new Date(), state.calendar) ? true : false))
 
@@ -245,20 +213,11 @@ export const useMarketStore = defineStore('market', () => {
     dividendReady.value = bundle.dividendVersion !== null && bundle.dividendVersion !== '' && bundle.dividends.size > 0
     dividendGeneratedAt.value = bundle.dividendGeneratedAt
     swReady.value = !!bundle.swVersion
-    manualRetryAt.value = bundle.quoteManualRetryAt
-    if (bundle.quoteCooldownUntil > Date.now()) {
-      cooldownUntil.value = bundle.quoteCooldownUntil
-      setQuoteCooldownUntil(bundle.quoteCooldownUntil)
-      scheduleCooldownEnd(bundle.quoteCooldownUntil)
-    } else if (bundle.quoteCooldownUntil) {
-      // 上次退出时仍在冷却，现在已到期：清掉本地记录
-      setQuoteCooldownUntil(0)
-      void repo.setQuoteCooldown(0, manualRetryAt.value).catch(() => undefined)
-    }
-    if (bundle.lastMarketSyncError) {
+    // 升级后忽略东方财富旧行情接口的冷却计时及过期提示。
+    if (bundle.lastMarketSyncError && !bundle.lastMarketSyncError.includes('数据源暂时限制访问')) {
       error.value = bundle.lastMarketSyncError
       errorSource.value = bundle.lastMarketSyncErrorSource ?? (bundle.lastMarketSyncError.includes('更新失败') ? 'fast' : 'market')
-      errorKind.value = coolingDown.value ? 'cooldown' : errorKindFromText(bundle.lastMarketSyncError)
+      errorKind.value = errorKindFromText(bundle.lastMarketSyncError)
     }
     const fins = await repo.allFinQuarters()
     groupFins(fins)
@@ -289,36 +248,30 @@ export const useMarketStore = defineStore('market', () => {
     startTimer()
   }
 
-  /**
-   * 首次同步：先拉季度财务（数据中心接口），最后才拉全市场行情（行情列表接口，最容易被限制）。
-   * 基础数据包已在 init 里先于这里同步。manual=true 表示用户点了“立即重试”，冷却期内允许手动重试一次。
-   */
-  async function firstSync(manual = false) {
+  /** 先展示腾讯行情，财务同步慢或不可用时也能进入筛选页。 */
+  async function firstSync() {
     error.value = null
-    progress.value = { label: '正在连接数据源…', done: 0, total: 1 }
+    progress.value = { label: '正在连接腾讯行情…', done: 0, total: 1 }
+    if (state.quotes.size === 0 && !(await refreshMarket())) {
+      status.value = 'error'
+      progress.value = null
+      return
+    }
+    status.value = 'ready'
     try {
       if (state.fins.size === 0) await syncFinance(false, true)
     } catch (err) {
       lastFinanceError.value = describe(err)
       logError('finance_first_sync', describe(err), String((err as Error)?.stack ?? ''))
     }
-    if (state.quotes.size === 0) {
-      const ok = await refreshMarket(manual)
-      if (!ok) {
-        status.value = 'error'
-        progress.value = null
-        return
-      }
-    }
     progress.value = null
-    status.value = 'ready'
   }
 
   /** 启动页“立即重试”：按失败原因重试；重试后仍未拿到行情时回到错误页 */
   async function retryFromBoot(): Promise<void> {
     if (status.value === 'loading') return
     status.value = 'loading'
-    await firstSync(true)
+    await firstSync()
     if (status.value === 'loading') status.value = 'error'
   }
 
@@ -358,14 +311,8 @@ export const useMarketStore = defineStore('market', () => {
 
   /** 界面“重试”按钮统一入口：按最近一次失败的路径重试 */
   async function retryLast(): Promise<boolean> {
-    if (errorSource.value === 'market') return refreshMarket(true)
+    if (errorSource.value === 'market') return refreshMarket()
     return refreshFast()
-  }
-
-  /* ---------------- 数据源冷却 ---------------- */
-
-  function cooldownMessage(suffix: string): string {
-    return `数据源暂时限制访问，将于 ${cooldownLabel.value} 后自动重试${suffix}`
   }
 
   const staleSuffix = () => (state.quotes.size > 0 && quoteTimeLabel.value ? `，正在显示 ${quoteTimeLabel.value} 的行情` : '')
@@ -377,48 +324,7 @@ export const useMarketStore = defineStore('market', () => {
     void repo.setMarketSyncError(message, source).catch(() => undefined)
   }
 
-  /** 行情列表接口连接被断开：进入 30 分钟冷却，期间不发任何列表类行情请求 */
-  async function startCooldown(): Promise<void> {
-    const until = Date.now() + QUOTE_COOLDOWN_MS
-    cooldownUntil.value = until
-    setQuoteCooldownUntil(until)
-    scheduleCooldownEnd(until)
-    await repo.setQuoteCooldown(until, manualRetryAt.value).catch((err) => logError('cooldown_write', describe(err)))
-  }
-
-  async function clearCooldown(): Promise<void> {
-    cooldownUntil.value = null
-    setQuoteCooldownUntil(0)
-    await repo.setQuoteCooldown(0, manualRetryAt.value).catch(() => undefined)
-  }
-
-  /** 冷却到期：清掉“冷却中”的提示；页面在前台时自动重试一次全市场行情 */
-  function scheduleCooldownEnd(until: number) {
-    if (cooldownTimer) clearTimeout(cooldownTimer)
-    cooldownTimer = setTimeout(
-      async () => {
-        cooldownTimer = null
-        await clearCooldown()
-        await settleAfterCooldown()
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible') void refreshMarket(false)
-      },
-      Math.min(until - Date.now() + 1000, 2147483647),
-    )
-    if (typeof cooldownTimer === 'object' && typeof cooldownTimer.unref === 'function') cooldownTimer.unref()
-  }
-
-  async function settleAfterCooldown(): Promise<void> {
-    if (errorKind.value !== 'cooldown' || coolingDown.value) return
-    error.value = null
-    errorKind.value = null
-    errorSource.value = null
-    await repo.setMarketSyncError('', null).catch(() => undefined)
-  }
-
-  /* ---------------- 快路径 ---------------- */
-
-  /** 自选 + 持仓行情快路径；codes 由调用方提供（默认从自选与成交表汇总）。
-   * 东方财富 ulist 连接被断开或处于冷却期时，本轮改用腾讯批量行情（只切换一次，不回到东方财富重试） */
+  /** 腾讯批量行情，自选和持仓共用。 */
   async function refreshFast(codes?: string[]): Promise<boolean> {
     const list = codes ?? (await loadTrackedCodes())
     const stocks = list.map((c) => state.stocks.get(c)).filter((s): s is StockBasic => !!s)
@@ -428,17 +334,15 @@ export const useMarketStore = defineStore('market', () => {
     fastHint.value = null
     const t0 = performance.now()
     try {
-      const em = await fetchFastQuotes(stocks)
-      let fast: FastQuote[] = em.quotes
-      let source: QuoteSource = 'eastmoney'
-      if (em.fallback) {
-        if (!coolingDown.value) await startCooldown()
-        const tx = await fetchTencentFastQuotes(stocks)
-        fast = tx.items
-        source = 'tencent'
-        if (tx.missing) fastHint.value = `腾讯备用行情未返回 ${tx.missing} 只自选或持仓股票，沿用上次数据`
-      }
+      const { items: fast, missing } = await fetchTencentFastQuotes(stocks)
+      const source = 'tencent'
+      if (missing) fastHint.value = `腾讯行情未返回 ${missing} 只自选或持仓股票，沿用上次数据`
       const now = Date.now()
+      await repo.mergeFastQuotes(fast, now, source)
+      if (errorSource.value === 'fast') {
+        error.value = errorKind.value = errorSource.value = null
+        await repo.setMarketSyncError('', null).catch(() => undefined)
+      }
       for (const f of fast) {
         const prev = state.quotes.get(f.code)
         if (!prev) continue
@@ -452,7 +356,6 @@ export const useMarketStore = defineStore('market', () => {
           suspended: f.suspended,
         })
       }
-      await repo.mergeFastQuotes(fast, now, source)
       state.quoteTime = now
       state.quoteSource = source
       quoteTime.value = now
@@ -463,17 +366,8 @@ export const useMarketStore = defineStore('market', () => {
       return true
     } catch (err) {
       const suffix = staleSuffix()
-      if (isTencentError(err)) {
-        // 备用来源失败：保留旧数据并提示，不回到东方财富重试
-        setMarketError('source', `腾讯备用行情更新失败，自选与持仓行情暂未更新${suffix}`, 'fast')
-      } else if (isOffline()) {
-        setMarketError('offline', `网络不可用，行情更新失败${suffix}`, 'fast')
-      } else if (isConnectionDropped(err)) {
-        await startCooldown()
-        setMarketError('cooldown', cooldownMessage(`，自选与持仓行情暂未更新${suffix}`), 'fast')
-      } else {
-        setMarketError('source', `行情更新失败${suffix}`, 'fast')
-      }
+      if (isOffline()) setMarketError('offline', `网络不可用，行情更新失败${suffix}`, 'fast')
+      else setMarketError('source', `腾讯行情更新失败，自选与持仓行情暂未更新${suffix}`, 'fast')
       logError('fast_path', describe(err))
       return false
     } finally {
@@ -497,69 +391,27 @@ export const useMarketStore = defineStore('market', () => {
     const last = state.quoteTime ?? 0
     if (Date.now() - last < MARKET_TTL_MS) return
     if (!isTradingTime(new Date(), state.calendar)) return
-    await refreshMarket(false)
+    await refreshMarket()
   }
 
-  /**
-   * 全市场行情。每一轮只走一条来源链路：
-   * - 东方财富：串行分页（页间 600–900 毫秒）；任何一页失败立即结束并保留旧数据。
-   * - 东方财富本轮因连接被断开失败，或处于冷却期：整轮改用腾讯批量行情（只切换一次，不回到东方财富重试）。
-   * manual=true 为用户主动点击（重试 / 立即更新）：冷却期内允许对东方财富触发一次，之后 30 分钟内不再放行；
-   * 不放行时仍会用腾讯完成这次更新。
-   */
-  async function refreshMarket(manual: boolean): Promise<boolean> {
+  /** 首次加载、自动刷新和手动重试都直连腾讯，不探测东财行情。 */
+  async function refreshMarket(): Promise<boolean> {
     if (marketRefreshing.value) return false
-    if (coolingDown.value) {
-      if (!manual || !manualRetryAvailable.value) return runMarketRefresh(loadAndWriteMarketFromTencent)
-      manualRetryAt.value = Date.now()
-      await clearCooldown()
-    }
-    return runMarketRefresh(async () => {
-      try {
-        const { items, total } = await fetchAllMarketPages({
-          onPage: (done, pages) => {
-            progress.value = { label: '正在更新全市场行情', done, total: pages }
-          },
-        })
-        // 完整性校验：行数明显少于接口声明的总数时不写入
-        if (items.length < total * 0.95) {
-          setMarketError('incomplete', `行情数据不完整（${items.length}/${total}），${state.quotes.size > 0 ? '已保留上次数据' : '本次未写入'}`, 'market')
-          return false
-        }
-        return writeMarket(items, 'eastmoney')
-      } catch (err) {
-        if (!isConnectionDropped(err) && !(err instanceof DataSourceError && err.kind === 'cooldown')) throw err
-        // 东方财富连接被断开：进入 30 分钟冷却，本轮改用腾讯完成（只切换一次）
-        await startCooldown()
-        return loadAndWriteMarketFromTencent()
-      }
-    })
-  }
-
-  /** 一轮全市场刷新的公共部分：进度、耗时、失败分类；行情是否取得以及来自哪个来源由 run 决定 */
-  async function runMarketRefresh(run: () => Promise<boolean>): Promise<boolean> {
     marketRefreshing.value = true
     const t0 = performance.now()
     try {
-      const ok = await run()
+      const ok = await loadAndWriteMarketFromTencent()
       if (ok) logPerf('market_refresh_total', performance.now() - t0)
       return ok
     } catch (err) {
       logError('market_refresh', describe(err))
       const suffix = staleSuffix()
-      if (isTencentError(err)) {
-        // 备用来源失败：保留旧数据并提示，不回到东方财富重试
-        setMarketError('source', `腾讯备用行情更新失败，全市场行情暂未更新${suffix}`, 'market')
-      } else if (isOffline()) {
+      if (isOffline()) {
         setMarketError('offline', `网络不可用，无法更新全市场行情${suffix}`, 'market')
-      } else if (isConnectionDropped(err)) {
-        await startCooldown()
-        setMarketError('cooldown', cooldownMessage(`，全市场行情暂不更新${suffix}`), 'market')
-      } else if (err instanceof DataSourceError && err.kind === 'cooldown') {
-        setMarketError('cooldown', cooldownMessage(`，全市场行情暂不更新${suffix}`), 'market')
+      } else if (err instanceof DataSourceError && err.api === 'stock_list') {
+        setMarketError('source', '无法读取本地股票清单，请刷新页面重试', 'market')
       } else {
-        const reason = err instanceof DataSourceError && err.kind === 'http' ? '数据源返回异常' : '无法连接数据源'
-        setMarketError('source', `${reason}${suffix}`, 'market')
+        setMarketError('source', `腾讯行情更新失败，全市场行情暂未更新${suffix}`, 'market')
       }
       return false
     } finally {
@@ -569,7 +421,7 @@ export const useMarketStore = defineStore('market', () => {
   }
 
   /**
-   * 用腾讯备用来源更新全市场行情。股票清单取本地股票表，首次安装（本地没有股票）时取静态数据包 stock_list.json。
+   * 用腾讯行情更新全市场行情。股票清单取本地股票表，首次安装（本地没有股票）时取静态数据包 stock_list.json。
    * 腾讯提供的数据项覆盖到快照；腾讯没有的数据项保留本地已有值。腾讯请求失败时抛出，由调用方保留旧数据并提示。
    */
   async function loadAndWriteMarketFromTencent(): Promise<boolean> {
@@ -584,7 +436,7 @@ export const useMarketStore = defineStore('market', () => {
       base.map((b) => b.code),
       {
         onPage: (done, total) => {
-          progress.value = { label: '正在更新全市场行情（备用来源）', done, total }
+          progress.value = { label: '正在更新全市场行情（腾讯）', done, total }
         },
       },
     )
@@ -593,7 +445,7 @@ export const useMarketStore = defineStore('market', () => {
       setMarketError('incomplete', `行情数据不完整（${items.length}/${base.length}），${state.quotes.size > 0 ? '已保留上次数据' : '本次未写入'}`, 'market')
       return false
     }
-    if (missing > 0) fastHint.value = `腾讯备用行情未返回 ${missing} 只股票，这些股票沿用上次数据`
+    if (missing > 0) fastHint.value = `腾讯行情未返回 ${missing} 只股票，这些股票沿用上次数据`
     const rows = repo.mergeTencentMarketRows(base, items, state)
     return writeMarket(rows, 'tencent')
   }
@@ -931,7 +783,7 @@ export const useMarketStore = defineStore('market', () => {
    */
   async function refreshNow(): Promise<boolean> {
     try {
-      const ok = await refreshMarket(true)
+      const ok = await refreshMarket()
       try {
         await syncDaily(true)
       } catch (err) {
@@ -973,8 +825,6 @@ export const useMarketStore = defineStore('market', () => {
 
   function onVisible() {
     if (document.visibilityState !== 'visible') return
-    // 冷却已到期（定时器可能在后台被浏览器延后）：先清掉“冷却中”的提示
-    if (errorKind.value === 'cooldown' && !coolingDown.value) void settleAfterCooldown()
     // 从后台回到前台（应用可能挂起了几天）：补做每日一次的检查，当天已做过时不会产生任何请求
     void syncDaily()
     void refreshFast()
@@ -997,10 +847,7 @@ export const useMarketStore = defineStore('market', () => {
     errorSource,
     errorActionText,
     errorHint,
-    coolingDown,
-    cooldownLabel,
-    manualRetryAvailable,
-    sourceNotice,
+    sourceNotice: fastHint,
     retryLast,
     retryFromBoot,
     quoteTime,
@@ -1058,7 +905,6 @@ function reportTypeLabel(reportDate: string): string {
 
 /** 从持久化的错误文案恢复原因分类（旧版本没有保存分类时使用） */
 function errorKindFromText(text: string): MarketErrorKind {
-  if (text.includes('数据源暂时限制访问')) return 'cooldown'
   if (text.includes('网络不可用')) return 'offline'
   if (text.includes('不完整')) return 'incomplete'
   return 'source'

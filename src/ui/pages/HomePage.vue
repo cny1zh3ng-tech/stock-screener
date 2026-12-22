@@ -80,7 +80,7 @@ onMounted(() => {
 <template>
   <main class="page page--tab">
     <header class="home-head">
-      <h1 class="home-title">选股器</h1>
+      <h1 class="home-title">Hitting 好球区</h1>
       <div class="home-head__side">
         <span class="home-time num" aria-live="polite">{{ market.quoteTimeLabel ? `行情更新于 ${market.quoteTimeLabel} · ${market.quoteSourceLabel || '来源未知'}` : '尚未更新' }}</span>
         <button type="button" class="btn btn--sm home-refresh" :disabled="refreshing" aria-label="刷新行情与财务数据" @click="refreshNow">
@@ -92,7 +92,7 @@ onMounted(() => {
     <NoticeBar v-if="progressText" kind="info" :text="progressText" />
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
     <NoticeBar v-else-if="market.lastFinanceError" kind="warning" :text="market.lastFinanceError" action-text="重试" @action="refreshNow" />
-    <NoticeBar v-else-if="market.sourceNotice" :kind="market.coolingDown ? 'warning' : 'info'" :text="market.sourceNotice" />
+    <NoticeBar v-else-if="market.sourceNotice" kind="info" :text="market.sourceNotice" />
     <NoticeBar v-else-if="market.staticPackStale" kind="warning" :text="`分红数据生成于 ${market.dividendGeneratedAt ?? '未知'}，已超过 14 天，请在电脑上重新运行静态数据脚本`" />
 
     <!-- ① 止盈止损提示 -->
