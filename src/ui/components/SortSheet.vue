@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RANGE_FIELDS, type RangeField } from '../../core/screener'
 import Sheet from './Sheet.vue'
 import SegmentedControl from './SegmentedControl.vue'
 import { useScreenStore } from '../../stores/screen'
@@ -10,6 +11,7 @@ const open = defineModel<boolean>('open', { default: false })
 const screen = useScreenStore()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
+function missing(f:SortField) {return RANGE_FIELDS.includes(f as RangeField) && !screen.coverage[f as RangeField]}
 function pick(f: string) {
   screen.sortField = f as SortField
   open.value = false
@@ -30,9 +32,9 @@ function pick(f: string) {
     />
     <ul class="sort-list">
       <li v-for="s in SORT_OPTIONS" :key="s.field">
-        <button type="button" class="row" :class="{ 'sort-on': screen.sortField === s.field }" @click="pick(s.field)">
+        <button type="button" class="row" :disabled="missing(s.field)" :class="{ 'sort-on': screen.sortField === s.field }" @click="pick(s.field)">
           <span class="row__main">
-            <span class="row__title">{{ s.label }}</span>
+            <span class="row__title">{{ s.label }}{{ missing(s.field) ? ' · 暂无数据' : '' }}</span>
           </span>
           <span v-if="screen.sortField === s.field" class="num sort-check" aria-hidden="true">✓</span>
         </button>

@@ -9,7 +9,12 @@ import { useSettingsStore } from '../../stores/settings'
 import { useMarketStore } from '../../stores/market'
 import { useTemplateStore } from '../../stores/templates'
 import { useToast } from '../../composables/useToast'
-import { db } from '../../data/db'
+import { buildVersion, checkUpdate, updateStatus } from '../../update'
+import { RANGE_FIELDS } from '../../core/screener'
+import { FIELD_META } from '../../core/metrics'
+import { unitOf } from '../hitting/model'
+import { useScreenStore } from '../../stores/screen'
+const screen = useScreenStore()
 
 const router = useRouter()
 const settings = useSettingsStore()
@@ -36,13 +41,6 @@ async function estimateStorage() {
   }
 }
 
-const refreshOptions = [
-  { value: '1', label: '1 分钟' },
-  { value: '5', label: '5 分钟' },
-  { value: '15', label: '15 分钟' },
-  { value: '30', label: '30 分钟' },
-]
-
 const nearOptions = [
   { value: '1', label: '1%' },
   { value: '2', label: '2%' },
@@ -50,10 +48,6 @@ const nearOptions = [
   { value: '5', label: '5%' },
   { value: '10', label: '10%' },
 ]
-
-function setRefresh(v: string) {
-  void settings.update({ refreshIntervalMin: Number(v) })
-}
 
 function setNear(v: string) {
   void settings.update({ nearPct: Number(v) })
@@ -68,7 +62,7 @@ async function refreshMarket() {
   } finally {
     refreshingMarket.value = false
   }
-  toast[ok ? 'success' : 'error'](ok ? '行情已更新' : market.error || '行情更新失败')
+  toast[ok ? 'success' : 'error'](ok ? market.quoteTimeLabel : market.error || '行情更新失败')
 }
 
 /** 同步进度文字，例如“正在同步财务报表（2026 三季报 资产负债表） 3/14” */
@@ -82,7 +76,7 @@ async function syncFinance() {
   if (syncingFinance.value) return
   syncingFinance.value = true
   try {
-    await market.syncFinance(true, false)
+    await market.syncFinance()
     if (market.lastFinanceError) toast.error(market.lastFinanceError)
     else toast.success('季度财务与三大报表已同步')
   } catch (err) {
@@ -93,20 +87,9 @@ async function syncFinance() {
   }
 }
 
-async function clearCache() {
+async function checkPacks() {
   clearing.value = false
-  try {
-    await db.transaction('rw', [db.quote, db.stock, db.fin_quarter, db.fin_statement, db.indicator, db.perf_log, db.error_log, db.meta], async () => {
-      await Promise.all([db.quote.clear(), db.stock.clear(), db.fin_quarter.clear(), db.fin_statement.clear(), db.indicator.clear(), db.perf_log.clear(), db.error_log.clear()])
-      await db.meta.bulkDelete(['quote_sync_time', 'quote_source', 'finance_sync_date', 'statement_sync_date', 'fin_latest_report', 'last_market_sync_error'])
-    })
-  } catch {
-    toast.error('清除缓存失败，请重试')
-    return
-  }
-  // 内存中的行情与财务快照无法逐项清空，直接重新加载应用：启动时会显示同步进度并重新拉取
-  toast.info('已清除行情与财务缓存，正在重新同步')
-  setTimeout(() => window.location.reload(), 600)
+  await Promise.all([refreshMarket(), syncFinance()])
 }
 
 const storageLabel = computed(() => {
@@ -116,7 +99,7 @@ const storageLabel = computed(() => {
 })
 
 const dataStatus = computed(() => ({
-  quote: market.quoteTimeLabel ? `今日 ${market.quoteTimeLabel}（${market.quoteSourceLabel || '来源未知'}）` : '尚未同步',
+  quote: market.quoteTimeLabel ? `${market.quoteTimeLabel}（${market.quoteSourceLabel || '来源未知'}）` : '尚未同步',
   finance: market.financeLatestReport ? `截至 ${market.financeLatestReport}` : '尚未同步',
   dividends: market.dividendReady ? `已就绪（${market.dividendGeneratedAt ?? '未知'}）` : '数据准备中',
   sw: market.swReady ? '已就绪' : '数据准备中',
@@ -129,18 +112,19 @@ const dataStatus = computed(() => ({
       <h1 class="st-title">设置</h1>
     </header>
 
-    <h2 class="group-label">行情</h2>
-    <div class="st-row">
-      <span class="st-row__label">行情刷新间隔</span>
-      <SegmentedControl :options="refreshOptions" :model-value="String(settings.settings.refreshIntervalMin)" aria-label="行情刷新间隔" @update:model-value="setRefresh" />
-    </div>
-    <p class="field__hint">交易时段内，自选与持仓行情按此间隔自动刷新；全市场行情在进入筛选页且数据超过 5 分钟时自动刷新，也可以在主页右上角点“刷新”立即更新。季度财务与三大报表每天第一次打开时自动同步；分红汇总每月随应用更新。</p>
+    <h2 class="group-label">好球区　{{ buildVersion }}</h2>
+    <button type="button" class="row" @click="checkUpdate()">
+      <span class="row__main"><span class="row__title">检查应用更新</span><span class="row__sub">{{ updateStatus || '联网打开时自动检查' }}</span></span>
+    </button>
+    <h2 class="group-label">每日收盘与财报</h2>
     <button type="button" class="row" :disabled="refreshingMarket" @click="refreshMarket">
-      <span class="row__main"><span class="row__title">{{ refreshingMarket ? '正在更新全市场行情…' : '立即更新全市场行情' }}</span></span>
+      <span class="row__main"><span class="row__title">{{ refreshingMarket ? '检查中…' : '刷新收盘行情' }}</span><span class="row__sub">{{ dataStatus.quote }}</span></span>
     </button>
-    <button type="button" class="row" :disabled="syncingFinance" @click="syncFinance">
-      <span class="row__main"><span class="row__title">{{ syncingFinance ? (syncProgressText || '正在同步季度财务…') : '立即同步季度财务' }}</span></span>
+    <button type="button" class="row" :disabled="syncingFinance || market.financeSyncing" @click="syncFinance">
+      <span class="row__main"><span class="row__title">{{ market.financeSyncing ? (syncProgressText || '正在校验…') : '更新财务' }}</span><span class="row__sub">报告期 {{ market.financeLatestReport || '—' }} · 数据包 {{ market.financeSyncDate || '—' }}</span></span>
     </button>
+    <p class="field__hint">交易日盘后发布收盘数据。首次安装附带财报和分红，之后由你手动更新。更新失败时保留原包和日期。</p>
+    <NoticeBar v-if="market.lastFinanceError" kind="warning" :text="market.lastFinanceError" />
 
     <h2 class="group-label">提醒</h2>
     <div class="st-row">
@@ -166,6 +150,7 @@ const dataStatus = computed(() => ({
     <h2 class="group-label">数据</h2>
     <dl class="kv">
       <div class="kv__row"><dt>行情</dt><dd class="num">{{ dataStatus.quote }}</dd></div>
+      <div class="kv__row"><dt>ROE 覆盖</dt><dd class="num">{{ screen.coverage.roe }} / {{ market.snapshot?.n ?? 0 }}</dd></div>
       <div class="kv__row"><dt>季度财务</dt><dd class="num">{{ dataStatus.finance }}</dd></div>
       <div class="kv__row"><dt>分红汇总</dt><dd class="num">{{ dataStatus.dividends }}</dd></div>
       <div class="kv__row"><dt>申万行业映射</dt><dd class="num">{{ dataStatus.sw }}</dd></div>
@@ -175,45 +160,51 @@ const dataStatus = computed(() => ({
         <dd class="num">{{ market.persistedStorage === null ? '—' : market.persistedStorage ? '已获取' : '未获取（系统可能在空间不足时回收数据）' }}</dd>
       </div>
     </dl>
+    <details class="coverage">
+      <summary>查看 {{ RANGE_FIELDS.length }} 项指标覆盖情况</summary>
+      <p class="field__hint">每项显示可用数和缺失数。缺少报表、分母无效或没有相应行情时会显示缺失，不会当作 0 参与筛选。</p>
+      <dl class="kv">
+        <div v-for="f in RANGE_FIELDS" :key="f" class="kv__row">
+          <dt>{{ FIELD_META[f].label }} · {{ unitOf(f) }}</dt>
+          <dd class="num">{{ screen.coverage[f] || '—' }} · 缺 {{ (market.snapshot?.n || 0)-screen.coverage[f] }}</dd>
+        </div>
+      </dl>
+    </details>
     <NoticeBar
       v-if="market.persistedStorage === false"
       kind="warning"
-      text="未能申请持久化存储：iPhone 存储空间不足时，本地数据可能被系统清除。请定期导出备份（下一步提供）。"
+      text="未能申请持久化存储：iPhone 存储空间不足时，本地数据可能被系统清除。请妥善保存成交记录。"
     />
     <button type="button" class="row" @click="router.push('/templates')">
       <span class="row__main"><span class="row__title">筛选模板</span><span class="row__sub num">{{ templates.list.length }} 个</span></span>
       <span class="chev" aria-hidden="true">›</span>
     </button>
-    <button type="button" class="row" disabled aria-disabled="true">
-      <span class="row__main"><span class="row__title">标签管理</span><span class="row__sub">下一步提供</span></span>
-    </button>
-    <button type="button" class="row" disabled aria-disabled="true">
-      <span class="row__main"><span class="row__title">备份与恢复</span><span class="row__sub">下一步提供</span></span>
-    </button>
     <button type="button" class="row" @click="clearing = true">
-      <span class="row__main"><span class="row__title danger-text">清除行情与财务缓存</span></span>
+      <span class="row__main"><span class="row__title danger-text">同时检查两个数据包</span></span>
     </button>
 
     <h2 class="group-label">数据来源与免责声明</h2>
     <div class="legal">
-      <p>全市场、自选与持仓行情直接来自腾讯。腾讯未提供的上市日期、60 日涨幅、东财行业和地域等字段仅保留已有缓存，可能过时。季度业绩、三大报表与分红明细来自东方财富数据中心。申万一级行业映射、交易日历与全市场分红汇总由电脑上的 python3 脚本生成并随应用托管。</p>
+      <p>行情使用腾讯收盘数据。季报、三大报表和分红来自东方财富数据中心。申万行业使用已有静态映射。60 日涨幅暂缺，上市日期、东财行业、概念和地域仅在已有缓存时可用。</p>
       <p>股息支付率、ROE(TTM) 为按公式计算的指标，口径见各指标的 ⓘ 说明。东方财富与腾讯的接口都不是官方契约，字段或分页规则可能变化，数据可能延迟或缺失。</p>
       <p>本应用仅做数据筛选与盈亏计算，不提供任何投资建议；据此操作，风险自负。</p>
-      <p class="tertiary">应用版本 0.1.0 · 仅本机存储，不上传任何个人数据</p>
+      <p class="tertiary">{{ buildVersion }} · 仅本机存储，不上传任何个人数据</p>
     </div>
 
     <ConfirmDialog
       :open="clearing"
-      title="清除行情与财务缓存？"
-      message="将删除已缓存的全市场行情、季度财务与日志，并立即重新同步（约 2–3 分钟）。自选、成交记录、止盈止损规则与模板不受影响。"
-      confirm-text="清除并重新同步"
+      title="同时更新行情和财务？"
+      message="检查并下载有新版本的数据包，自选、成交记录、提醒与模板保持不变。"
+      confirm-text="更新数据"
       @cancel="clearing = false"
-      @confirm="clearCache"
+      @confirm="checkPacks"
     />
   </main>
 </template>
 
 <style scoped>
+.coverage summary{font-size:14px;cursor:pointer;color:var(--accent);padding:14px 0}
+.coverage .kv__row{font-size:12px}
 .st-head {
   display: flex;
   align-items: center;

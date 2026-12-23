@@ -178,11 +178,11 @@ async function removeRule() {
   <main class="page alert-form">
     <PageHeader :title="`设置止盈止损 ${stock?.name ?? ''}`" />
 
-    <NoticeBar v-if="quote?.suspended" kind="warning" text="该股票当前停牌，恢复交易后才会按最新价判断。" />
+    <NoticeBar v-if="quote?.suspended" kind="warning" text="该股票当前停牌，恢复交易后按收盘价判断。" />
     <NoticeBar v-else-if="missing" kind="error" text="行情数据中暂时没有这只股票，规则会保存但不会触发提醒。请确认代码是否正确，或重新同步全市场行情。" :action-text="resyncing ? '同步中…' : '重新同步'" @action="resync" />
 
     <p class="tertiary quote-line num" v-if="quote?.price != null">
-      现价 {{ formatPrice(quote.price) }}<template v-if="hasPosition"> · 持仓盈亏比例可按成本计算</template>
+      收盘价 {{ formatPrice(quote.price) }}<template v-if="hasPosition"> · 持仓盈亏比例可按成本计算</template>
     </p>
 
     <div class="field">

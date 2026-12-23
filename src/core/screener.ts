@@ -146,6 +146,7 @@ export function buildSnapshot(input: {
   quotes: Map<string, Quote>
   indicators: Map<string, Indicator>
   /** 三大报表行（按股票代码）；没有报表数据时传空 Map */
+  financials?: Map<string, FinMetrics>
   statements?: Map<string, FinStatement[]>
   boards: Map<string, BoardInfo>
   swLoaded: boolean
@@ -233,9 +234,10 @@ export function buildSnapshot(input: {
     }
     // 三大报表指标：每次构建快照时按最新行情与报表重算（不落库）
     const finRows = statements?.get(code)
-    if (finRows && finRows.length > 0) {
+    const packed = input.financials?.get(code)
+    if (packed || (finRows && finRows.length > 0)) {
       const { totalMv, price } = marketInputs(q ?? null)
-      const m: FinMetrics = computeFinMetrics(finRows, totalMv, price)
+      const m: FinMetrics = packed ?? computeFinMetrics(finRows ?? [], totalMv, price)
       for (const f of FIN_FIELD_LIST) {
         const v = m[f]
         if (v !== null && v !== undefined && Number.isFinite(v)) columns[f][i] = v

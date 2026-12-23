@@ -69,7 +69,7 @@ export interface FinFieldMeta {
   /** 存储值 = 界面值 × scale */
   scale: number
   formula: string
-  /** 需要行情（总市值或现价）参与计算 */
+  /** 需要行情（总市值或收盘价）参与计算 */
   needsQuote?: boolean
 }
 
@@ -126,8 +126,8 @@ export const FIN_FIELDS: Record<FinField, FinFieldMeta> = {
 
   // ---- 关键指标（报表推算部分） ----
   roa: ratio('roa', 'key', 'ROA(TTM)', '%', -50, 50, 0.5, 1, '净利润 TTM ÷ 平均总资产 × 100%；平均总资产 = (期末总资产 + 去年同期期末总资产) ÷ 2', { needsQuote: false }),
-  bps: ratio('bps', 'key', '每股净资产', '元', -20, 200, 0.1, 2, '归母所有者权益 ÷ 总股本；总股本 = 总市值 ÷ 现价', { needsQuote: true }),
-  ocfPerShare: ratio('ocfPerShare', 'key', '每股经营现金流', '元', -20, 50, 0.1, 2, '经营活动现金流量净额 TTM ÷ 总股本；总股本 = 总市值 ÷ 现价', { needsQuote: true }),
+  bps: ratio('bps', 'key', '每股净资产', '元', -20, 200, 0.1, 2, '归母所有者权益 ÷ 总股本；总股本 = 总市值 ÷ 收盘价', { needsQuote: true }),
+  ocfPerShare: ratio('ocfPerShare', 'key', '每股经营现金流', '元', -20, 50, 0.1, 2, '经营活动现金流量净额 TTM ÷ 总股本；总股本 = 总市值 ÷ 收盘价', { needsQuote: true }),
   pb: ratio('pb', 'key', '市净率', '倍', 0, 50, 0.1, 2, '总市值 ÷ 归母所有者权益（期末余额）', { needsQuote: true }),
   pcf: ratio('pcf', 'key', '市现率', '倍', 0, 200, 0.5, 2, '总市值 ÷ 经营活动现金流量净额 TTM；经营现金流 ≤ 0 时不计算', { needsQuote: true }),
 }
@@ -172,7 +172,7 @@ const pct = (a: number | null, b: number | null): number | null => {
  * 由一只股票的三大报表行计算全部财务指标（纯函数）
  * @param rows 该股票各报告期的报表行（同一报告期重复时保留公告日较新的一行）
  * @param totalMv 总市值（元），可为空
- * @param price 现价（元），可为空
+ * @param price 收盘价（元），可为空
  */
 export function computeFinMetrics(rows: FinStatement[], totalMv: number | null, price: number | null): FinMetrics {
   const byDate = new Map<string, FinStatement>()
@@ -227,7 +227,7 @@ export function computeFinMetrics(rows: FinStatement[], totalMv: number | null, 
 
   return {
     interestDebt,
-    netDebt: interestDebt === null ? null : interestDebt - (monetaryFunds ?? 0),
+    netDebt: interestDebt === null || monetaryFunds === null ? null : interestDebt - monetaryFunds,
     monetaryFunds,
     /** 只有当货币资金不少于期末现金及现金等价物时才能推算；否则（公司把货币资金以外的项目也计入现金等价物）视为无法推算 */
     restrictedFunds: monetaryFunds === null || endCce === null || endCce > monetaryFunds ? null : monetaryFunds - endCce,
@@ -277,7 +277,7 @@ function endYuanOf(byDate: Map<string, FinStatement>, date: string, k: keyof Fin
   return typeof v === 'number' ? v / 100 : null
 }
 
-/** 总市值与现价来自行情（缺失时依赖行情的指标为空） */
+/** 总市值与收盘价来自行情（缺失时依赖行情的指标为空） */
 export function marketInputs(quote: Quote | null): { totalMv: number | null; price: number | null } {
   const price = quote?.price != null ? quote.price / 10000 : null
   const totalMv = quote?.totalMv ?? null

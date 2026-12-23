@@ -34,7 +34,7 @@ const preview = computed(() =>
 
 const dataLabel = computed(() => {
   const parts: string[] = []
-  parts.push(market.quoteTimeLabel ? `行情更新于 ${market.quoteTimeLabel}（${market.quoteSourceLabel || '来源未知'}）` : '行情尚未更新')
+  parts.push(market.quoteTimeLabel ? `${market.quoteTimeLabel}（${market.quoteSourceLabel || '来源未知'}）` : '行情尚未更新')
   parts.push(market.financeLatestReport ? `财务数据截至 ${market.financeLatestReport}` : '财务数据尚未同步')
   return parts.join(' · ')
 })
@@ -43,17 +43,16 @@ const closedRule = ref<AlertEvent | null>(null)
 
 const refreshing = ref(false)
 
-/** 右上角“刷新”：更新全市场行情，并补做当天还没做过的财务同步 */
+/** 右上角“刷新”：只检查收盘包 */
 async function refreshNow() {
   if (refreshing.value) return
   refreshing.value = true
   try {
     const ok = await market.refreshNow()
     if (!ok) toast.error(market.error || '行情更新失败，请稍后重试')
-    else if (market.lastFinanceError) toast.error(market.lastFinanceError)
-    else toast.success(market.quoteTimeLabel ? `行情已更新（${market.quoteTimeLabel}）` : '行情已更新')
+    else toast.success('已检查收盘行情')
   } catch (err) {
-    // 任何意外都不能让按钮停在“刷新中…”
+    // 任何意外都不能让按钮停在“检查中”
     toast.error(err instanceof Error ? err.message : '刷新失败，请稍后重试')
   } finally {
     refreshing.value = false
@@ -62,7 +61,7 @@ async function refreshNow() {
 
 const progressText = computed(() => {
   const p = market.progress
-  // 用户点的“刷新”，或应用在后台自动同步财务时，都显示进度
+  // 手动刷新与首次安装财务包的进度
   if (!p || (!refreshing.value && !market.financeSyncing)) return null
   return p.total > 1 ? `${p.label} ${p.done}/${p.total}` : p.label
 })
@@ -80,10 +79,10 @@ onMounted(() => {
 <template>
   <main class="page page--tab">
     <header class="home-head">
-      <h1 class="home-title">Hitting 好球区</h1>
+      <h1 class="home-title"><i>Hitting</i> 好球区</h1>
       <div class="home-head__side">
-        <span class="home-time num" aria-live="polite">{{ market.quoteTimeLabel ? `行情更新于 ${market.quoteTimeLabel} · ${market.quoteSourceLabel || '来源未知'}` : '尚未更新' }}</span>
-        <button type="button" class="btn btn--sm home-refresh" :disabled="refreshing" aria-label="刷新行情与财务数据" @click="refreshNow">
+        <span class="home-time num" aria-live="polite">{{ market.quoteTimeLabel ? `${market.quoteTimeLabel} · ${market.quoteSourceLabel || '来源未知'}` : '尚未更新' }}</span>
+        <button type="button" class="btn btn--sm home-refresh" :disabled="refreshing" aria-label="刷新收盘行情" @click="refreshNow">
           {{ refreshing ? '刷新中…' : '刷新' }}
         </button>
       </div>
@@ -91,45 +90,35 @@ onMounted(() => {
 
     <NoticeBar v-if="progressText" kind="info" :text="progressText" />
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
-    <NoticeBar v-else-if="market.lastFinanceError" kind="warning" :text="market.lastFinanceError" action-text="重试" @action="refreshNow" />
-    <NoticeBar v-else-if="market.sourceNotice" kind="info" :text="market.sourceNotice" />
-    <NoticeBar v-else-if="market.staticPackStale" kind="warning" :text="`分红数据生成于 ${market.dividendGeneratedAt ?? '未知'}，已超过 14 天，请在电脑上重新运行静态数据脚本`" />
+    <NoticeBar v-else-if="market.lastFinanceError" kind="warning" :text="market.lastFinanceError" action-text="更新财务" @action="market.syncFinance()" />
 
-    <!-- ① 止盈止损提示 -->
-    <section class="section" aria-labelledby="alert-title">
-      <h2 id="alert-title" class="section-title">
-        提醒
-        <small>{{ events.length ? `${events.length} 条` : '' }}</small>
+
+    <section class="section" aria-labelledby="watch-title">
+      <h2 id="watch-title" class="section-title">
+        自选
+        <button type="button" class="link-btn" @click="router.push('/watchlist')">{{ watch.items.length ? '查看全部' : '添加自选' }} ›</button>
       </h2>
       <EmptyState
-        v-if="!events.length"
-        title="暂无提醒"
-        description="给自选或持仓的股票设置止盈止损区间后，价格进入或接近区间时会显示在这里。"
-        action-text="去设置止盈止损"
-        @action="router.push(watch.items.length ? '/watchlist' : '/portfolio')"
+        v-if="!watch.items.length"
+        title="还没有自选股票"
+        description="去筛选结果里挑一只，点「加入自选」；也可以在自选页按代码或名称搜索添加。"
+        action-text="去筛选"
+        @action="router.push('/screen')"
       />
-      <div v-else class="alerts">
-        <div v-for="e in events" :key="e.ruleId" class="alert-card" :class="[`alert-card--${e.zone}`, `alert-card--${e.status}`]">
-          <button type="button" class="alert-card__main" @click="router.push(`/stock/${e.code}`)">
-            <span class="alert-card__top">
-              <span class="alert-card__name">{{ nameOf(e.code) }} <span class="num alert-card__code">{{ e.code }}</span></span>
-              <Num :value="market.quoteOf(e.code)?.changePct" kind="signedPct" sign="none" />
-            </span>
-            <span class="alert-card__bottom">
-              <span class="alert-card__status">{{ alertTitle(e) }}</span>
-              <span class="num alert-card__zone">{{ e.zoneLabel }}</span>
-              <span v-if="alertDistanceText(e)" class="num alert-card__dist">{{ alertDistanceText(e) }}</span>
-            </span>
-          </button>
-          <div class="alert-card__actions">
-            <button type="button" class="alert-card__action" @click="router.push(`/alert/${e.code}`)">编辑规则</button>
-            <button type="button" class="alert-card__action" @click="closedRule = e">关闭此条提示</button>
-          </div>
-        </div>
+      <div v-else class="rows">
+        <button v-for="w in preview" :key="w.code" type="button" class="row" @click="router.push(`/stock/${w.code}`)">
+          <span class="row__main">
+            <span class="row__title">{{ w.name }} <span class="num row__code">{{ w.code }}</span></span>
+            <span v-if="watch.ruleOf(w.code)" class="row__sub">已设置止盈止损</span>
+          </span>
+          <span class="row__aside">
+            <Num :value="w.price" kind="price" sign="none" />
+            <Num :value="w.changePct" kind="signedPct" />
+          </span>
+        </button>
       </div>
     </section>
 
-    <!-- ② 持仓汇总 -->
     <section class="section" aria-labelledby="hold-title">
       <h2 id="hold-title" class="section-title">持仓</h2>
       <EmptyState
@@ -156,7 +145,39 @@ onMounted(() => {
       </button>
     </section>
 
-    <!-- ③ 筛选入口 -->
+    <section class="section" aria-labelledby="alert-title">
+      <h2 id="alert-title" class="section-title">
+        提醒
+        <small>{{ events.length ? `${events.length} 条` : '' }}</small>
+      </h2>
+      <EmptyState
+        v-if="!events.length"
+        title="暂无提醒"
+        description="收盘价进入或接近止盈止损区间时会在这里提示。"
+        action-text="设置止盈止损"
+        @action="router.push(watch.items.length ? '/watchlist' : '/portfolio')"
+      />
+      <div v-else class="alerts">
+        <div v-for="e in events" :key="e.ruleId" class="alert-card" :class="[`alert-card--${e.zone}`, `alert-card--${e.status}`]">
+          <button type="button" class="alert-card__main" @click="router.push(`/stock/${e.code}`)">
+            <span class="alert-card__top">
+              <span class="alert-card__name">{{ nameOf(e.code) }} <span class="num alert-card__code">{{ e.code }}</span></span>
+              <Num :value="market.quoteOf(e.code)?.changePct" kind="signedPct" sign="none" />
+            </span>
+            <span class="alert-card__bottom">
+              <span class="alert-card__status">{{ alertTitle(e) }}</span>
+              <span class="num alert-card__zone">{{ e.zoneLabel }}</span>
+              <span v-if="alertDistanceText(e)" class="num alert-card__dist">{{ alertDistanceText(e) }}</span>
+            </span>
+          </button>
+          <div class="alert-card__actions">
+            <button type="button" class="alert-card__action" @click="router.push(`/alert/${e.code}`)">编辑规则</button>
+            <button type="button" class="alert-card__action" @click="closedRule = e">关闭此条提示</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="section" aria-labelledby="screen-title">
       <h2 id="screen-title" class="section-title">筛选</h2>
       <button type="button" class="btn btn--primary btn--block screen-cta" @click="router.push('/screen')">开始筛选</button>
@@ -167,33 +188,6 @@ onMounted(() => {
             {{ t.name }} <span class="num">{{ t.useCount }}</span>
           </button>
         </div>
-      </div>
-    </section>
-
-    <!-- ④ 自选预览 -->
-    <section class="section" aria-labelledby="watch-title">
-      <h2 id="watch-title" class="section-title">
-        自选
-        <button v-if="watch.items.length" type="button" class="link-btn" @click="router.push('/watchlist')">查看全部 ›</button>
-      </h2>
-      <EmptyState
-        v-if="!watch.items.length"
-        title="还没有自选股票"
-        description="去筛选结果里挑一只，点「加入自选」；也可以在自选页按代码或名称搜索添加。"
-        action-text="去筛选"
-        @action="router.push('/screen')"
-      />
-      <div v-else class="rows">
-        <button v-for="w in preview" :key="w.code" type="button" class="row" @click="router.push(`/stock/${w.code}`)">
-          <span class="row__main">
-            <span class="row__title">{{ w.name }} <span class="num row__code">{{ w.code }}</span></span>
-            <span v-if="watch.ruleOf(w.code)" class="row__sub">已设置止盈止损</span>
-          </span>
-          <span class="row__aside">
-            <Num :value="w.price" kind="price" sign="none" />
-            <Num :value="w.changePct" kind="signedPct" />
-          </span>
-        </button>
       </div>
     </section>
 
@@ -211,24 +205,24 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.home-title i{font:italic 700 30px/1 Georgia,serif;letter-spacing:-.05em;color:var(--accent);margin-right:6px}
 .home-head {
-  display: flex;
+  display: grid;
+  grid-template-columns:1fr auto;
+  grid-template-rows:auto auto;
   justify-content: space-between;
   align-items: center;
-  gap: var(--s-3);
-  margin-bottom: var(--s-5);
+  gap: 5px;
+  margin-bottom: var(--s-4);
 }
-.home-head__side {
-  display: flex;
-  align-items: center;
-  gap: var(--s-3);
-  min-width: 0;
-}
+.home-head__side {display:contents}
+.home-refresh{grid-row:1/3;grid-column:2;color:var(--accent);font-weight:600}
+.home-time{grid-column:1;grid-row:2}
 .home-refresh {
   flex-shrink: 0;
 }
 .home-title {
-  font-size: var(--fs-24);
+  font-size: 20px;
   font-weight: 700;
   margin: 0;
 }

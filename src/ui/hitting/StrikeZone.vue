@@ -8,7 +8,7 @@ import swingUrl from './film/swing.webp'
 const clips = import.meta.glob<string>('./film/idle-*.mp4', { eager: true, import: 'default' })
 const posters = import.meta.glob<string>('./film/idle-*.webp', { eager: true, import: 'default' })
 const bridges = import.meta.glob<string>('./film/load-*.webp', { eager: true, import: 'default' })
-const props = defineProps<{ count: number; total: number }>()
+const props = defineProps<{ count: number; total: number; unavailable?: boolean }>()
 const state = computed(() => strikeState(props.count, props.total))
 const field = ref<HTMLElement>()
 const circle = ref<HTMLElement>()
@@ -248,8 +248,8 @@ onBeforeUnmount(() => {
       :style="{ width: state.diameter * 0.85 + '%' }"
     >
       <div ref="rim" class="rim" aria-hidden="true"></div>
-      <strong>{{ total ? count.toLocaleString('en-US') : '—' }}</strong>
-      <small>{{ state.percent }}</small>
+      <strong>{{ total && !unavailable ? count.toLocaleString('en-US') : '—' }}</strong>
+      <small>{{ unavailable ? '条件缺少数据' : state.percent }}</small>
     </div>
     <Teleport to="body"><div ref="flash" class="strike-flash" aria-hidden="true" /></Teleport>
   </section>
@@ -261,12 +261,13 @@ onBeforeUnmount(() => {
   isolation: isolate;
   overflow: hidden;
   aspect-ratio: 1.1;
-  container-type: inline-size;
+  container-type: size;
   background: #201710;
   color: #fff7e6;
 }
 .stadium {
   background-size: cover;
+  background-position:center 25%;
   position: absolute;
   inset: 9% 0 -9%;
   pointer-events: none;
@@ -279,6 +280,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position:center 25%;
 }
 .field:after {
   content: '';
@@ -330,7 +332,8 @@ i {
   z-index: 1;
   position: absolute;
   left: 75.5%;
-  top: 63%;
+  top: 59%;
+  max-width: 62cqh;
   transform: translate(-50%, -50%);
   aspect-ratio: 1;
   isolation: isolate;

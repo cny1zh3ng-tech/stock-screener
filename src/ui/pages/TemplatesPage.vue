@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { fmt as numeric, unitOf } from '../hitting/model'
+import type { RangeField } from '../../core/screener'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
@@ -35,8 +37,8 @@ function summaryOf(t: { conditionsJson: string; sortField: string }): string {
     for (const [f, r] of Object.entries(c.ranges ?? {})) {
       const m = FIELD_META[f as keyof typeof FIELD_META]
       if (!m || !r || (r.lo === null && r.hi === null)) continue
-      const fmt = (v: number) => (v / m.scale).toFixed(m.digits)
-      parts.push(`${m.label} ${fmtRange(r, fmt)}${m.unit}`)
+      const fmt = (v: number) => numeric(v / m.scale)
+      parts.push(`${m.label} ${fmtRange(r, fmt)}${unitOf(f as RangeField)}`)
     }
     if (c.st === 'non_st') parts.push('非 ST')
     if (c.st === 'st') parts.push('仅 ST')

@@ -43,6 +43,7 @@ const rule = computed(() => watch.ruleOf(props.code))
     <PageHeader :title="`${stock?.name ?? code} ${code}`">
       <button type="button" @click="router.push(`/alert/${code}`)">设置止盈止损</button>
     </PageHeader>
+    <p class="as-of num" v-if="market.quoteTimeLabel">{{ market.quoteTimeLabel }} · 腾讯</p>
 
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
     <NoticeBar v-if="valuation && valuation.qty > 0 && quote?.suspended" kind="warning" text="该股票当前停牌，持仓盈亏按最近一次成交价计算。" />

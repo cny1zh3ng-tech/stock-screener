@@ -29,6 +29,7 @@ const openRows = computed(() =>
       <h1 class="pf-title">持仓</h1>
       <button type="button" class="btn btn--primary btn--sm" @click="router.push('/trade/new')">添加持仓</button>
     </header>
+    <p class="as-of num" v-if="market.quoteTimeLabel">{{ market.quoteTimeLabel }} · 腾讯</p>
 
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
     <NoticeBar v-if="summary.staleQuoteCount > 0" kind="warning" :text="`${summary.staleQuoteCount} 只持仓股暂时没有行情，盈亏可能不准确。可稍后重试刷新。`" />

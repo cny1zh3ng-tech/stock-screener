@@ -1,316 +1,198 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import type { RangeCond, RangeField } from '../../core/screener'
+import { FIELD_META } from '../../core/metrics'
+import { clamp, fmt, rangeText, scaleFor, nudge, snapValue, unitOf, type End } from '../hitting/model'
 import InfoTip from './InfoTip.vue'
 
-export interface RangeInfo {
-  formula: string
-  source: string
-  frequency: string
-  computed?: boolean
-}
-
-/**
- * 数值条件双滑块：滑块与数值框双向同步；两端都贴边时视为「不限」
- */
-const props = withDefaults(
-  defineProps<{
-    label: string
-    unit?: string
-    min: number
-    max: number
-    step: number
-    digits: number
-    modelValue: { lo: number | null; hi: number | null }
-    disabled?: boolean
-    disabledReason?: string
-    info?: RangeInfo
-  }>(),
-  { unit: '', disabled: false, disabledReason: '', info: undefined },
-)
-const emit = defineEmits<{ (e: 'update:modelValue', v: { lo: number | null; hi: number | null }): void }>()
-
-const active = computed(() => props.modelValue.lo !== null || props.modelValue.hi !== null)
-const loVal = computed(() => props.modelValue.lo ?? props.min)
-const hiVal = computed(() => props.modelValue.hi ?? props.max)
-
-const pct = (v: number) => ((v - props.min) / (props.max - props.min || 1)) * 100
-const fillStyle = computed(() => ({ left: `${pct(loVal.value)}%`, right: `${100 - pct(hiVal.value)}%` }))
-
-const fmt = (v: number) => v.toFixed(props.digits)
-const summary = computed(() => {
-  const { lo, hi } = props.modelValue
-  if (lo === null && hi === null) return '不限'
-  if (lo !== null && hi !== null) return `${fmt(lo)} ~ ${fmt(hi)}`
-  if (lo !== null) return `≥ ${fmt(lo)}`
-  if (hi !== null) return `≤ ${fmt(hi)}`
-  return '不限'
-})
-
-function clamp(v: number) {
-  return Math.min(props.max, Math.max(props.min, v))
-}
-function round(v: number) {
-  const p = Math.pow(10, props.digits)
-  return Math.round(v * p) / p
-}
-
-/** 滑块拖到两端视为「不限」 */
-function onLo(v: number) {
-  let lo = clamp(round(v))
-  let hi = hiVal.value
-  if (lo > hi) [lo, hi] = [hi, lo]
-  emit('update:modelValue', { lo: lo <= props.min ? null : lo, hi: hi >= props.max ? null : hi })
-}
-function onHi(v: number) {
-  let hi = clamp(round(v))
-  let lo = loVal.value
-  if (lo > hi) [lo, hi] = [hi, lo]
-  emit('update:modelValue', { lo: lo <= props.min ? null : lo, hi: hi >= props.max ? null : hi })
-}
-/** 手动输入的值原样保留（包括等于最小值的下限，例如「PE 0~15」表示排除亏损股） */
-function typeLo(v: number) {
-  let lo = clamp(round(v))
-  let hi = hiVal.value
-  if (lo > hi) [lo, hi] = [hi, lo]
-  emit('update:modelValue', { lo, hi: props.modelValue.hi === null && hi >= props.max ? null : hi })
-}
-function typeHi(v: number) {
-  let hi = clamp(round(v))
-  let lo = loVal.value
-  if (lo > hi) [lo, hi] = [hi, lo]
-  emit('update:modelValue', { lo: props.modelValue.lo === null && lo <= props.min ? null : lo, hi })
-}
-
-const loText = ref(props.modelValue.lo === null ? '' : fmt(props.modelValue.lo))
-const hiText = ref(props.modelValue.hi === null ? '' : fmt(props.modelValue.hi))
-// 只在「已提交的值」变化时回写输入框；父组件每次渲染都会传入新的对象，若直接监听对象会把正在输入的内容冲掉
-watch([() => props.modelValue.lo, () => props.modelValue.hi], ([lo, hi]) => {
-  loText.value = lo === null ? '' : fmt(lo)
-  hiText.value = hi === null ? '' : fmt(hi)
-})
-
-function commitLo() {
-  const s = loText.value.trim()
-  if (s === '') {
-    emit('update:modelValue', { lo: null, hi: props.modelValue.hi })
+const props=defineProps<{field:RangeField;modelValue:RangeCond;favorite:boolean;cover:number;total:number;open?:boolean;disabledReason:string}>()
+const emit=defineEmits<{change:[field:RangeField,v:RangeCond];pin:[field:RangeField];finance:[]}>()
+const expanded=ref(!!props.open)
+const scale=computed(()=>scaleFor(props.field))
+const meta=computed(()=>FIELD_META[props.field])
+const unit=computed(()=>unitOf(props.field))
+const name=computed(()=>({roe:'净资产收益率 ROE',peTtm:'市盈率 PE'} as Record<string,string>)[props.field]||meta.value.label)
+const active=computed(()=>props.modelValue.lo!==null||props.modelValue.hi!==null)
+const ends:End[]=['lo','hi']
+const label=(e:End)=>e==='lo'?'下限':'上限'
+const inputs:Partial<Record<End,HTMLInputElement>>={}
+const balls:Partial<Record<End,HTMLElement>>={}
+const track=ref<HTMLElement>()
+const error=ref('')
+const focus=ref<End|null>(null)
+const draft=ref<Record<End,string>>({lo:'',hi:''})
+const flash=ref<End|null>(null)
+const getText=(e:End)=>props.modelValue[e]===null?'':fmt(props.modelValue[e]!)
+watch(()=>[props.modelValue.lo,props.modelValue.hi],()=>{
+  for(const e of ends)if(focus.value!==e)draft.value[e]=getText(e)
+  error.value=''
+},{immediate:true})
+function commit(e:End,n:number|null){
+  const {lo,hi}=props.modelValue
+  if(n!=null && (!Number.isFinite(n)||Math.abs(n)>Number.MAX_SAFE_INTEGER/meta.value.scale))error.value='请输入有效数字'
+  else if(n!=null && ((e==='lo'&&hi!=null&&n>hi)||(e==='hi'&&lo!=null&&n<lo)))error.value='下限不能大于上限'
+  else{
+    error.value=''
+    if (!focus.value) draft.value[e]=n===null?'':fmt(n)
+    emit('change',props.field,{...props.modelValue,[e]:n})
     return
   }
-  const n = Number(s)
-  if (!Number.isFinite(n)) {
-    loText.value = props.modelValue.lo === null ? '' : fmt(props.modelValue.lo)
-    return
-  }
-  typeLo(n)
+  draft.value[e]=getText(e)
 }
-function commitHi() {
-  const s = hiText.value.trim()
-  if (s === '') {
-    emit('update:modelValue', { lo: props.modelValue.lo, hi: null })
-    return
-  }
-  const n = Number(s)
-  if (!Number.isFinite(n)) {
-    hiText.value = props.modelValue.hi === null ? '' : fmt(props.modelValue.hi)
-    return
-  }
-  typeHi(n)
+function finish(e:End){
+  focus.value=null
+  const raw=draft.value[e].trim().replace(/[,，]/g,'').replace(/％|%/g,'').replace('−','-')
+  commit(e,raw===''?null:/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)?Number(raw):NaN)
 }
-
-function clear() {
-  emit('update:modelValue', { lo: null, hi: null })
+function clear(){
+  error.value=''
+  emit('change',props.field,{lo:null,hi:null})
 }
-
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+function toggleSign(){
+  const e=focus.value
+  if(e)draft.value[e]=draft.value[e].startsWith('-')?draft.value[e].slice(1):'-'+draft.value[e]
+}
+function hit(e:End,ev:MouseEvent){
+  const n=nudge(props.field,props.modelValue,e)
+  if(n===null){inputs[e]?.focus();return}
+  if(n===props.modelValue[e])return
+  commit(e,n)
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches)return
+  const bat=(ev.currentTarget as HTMLElement).querySelector('svg')
+  bat?.animate([{transform:'rotate(0)'},{transform:'rotate(16deg) translateY(1px)',offset:.32},{transform:'rotate(-2deg)',offset:.76},{transform:'rotate(0)'}],{duration:180})
+  const sign=e==='lo'?1:-1
+  balls[e]?.animate([{transform:'rotate(0deg)'},{transform:'rotate('+sign*21+'deg) translateX('+sign+'px)'},{transform:'rotate(0deg)'}],{duration:180})
+}
+function pos(e:End){
+  const s=scale.value!
+  const n=props.modelValue[e]
+  return n===null?(e==='lo'?0:1):clamp((n-s.start)/(s.end-s.start))
+}
+let drag:{x:number;y:number;id:number;side:End|null;moving:boolean;thumb:boolean}|null=null
+const part=(ev:PointerEvent)=>{
+  const rect=track.value!.getBoundingClientRect()
+  return clamp((ev.clientX-rect.left)/rect.width)
+}
+function down(ev:PointerEvent){
+  if(!ev.isPrimary||ev.button!==0)return
+  const x=part(ev)
+  const a=Math.abs(x-pos('lo')), b=Math.abs(x-pos('hi'))
+  drag={x:ev.clientX,y:ev.clientY,id:ev.pointerId,side:Math.abs(a-b)<.001?null:a<b?'lo':'hi',moving:false,thumb:Math.min(a,b)*track.value!.clientWidth<15}
+  track.value!.setPointerCapture(ev.pointerId)
+}
+function move(ev:PointerEvent,ending=false){
+  if(!drag||ev.pointerId!==drag.id)return
+  const dx=ev.clientX-drag.x,dy=ev.clientY-drag.y
+  if(!drag.moving){
+    if(Math.abs(dy)>Math.abs(dx)&&Math.abs(dy)>4){cancel();return}
+    if(Math.abs(dx)<4&&(!ending||drag.thumb))return
+    drag.moving=true
+    drag.side??=dx<0?'lo':'hi'
+  }
+  const e=drag.side!
+  flash.value=e
+  const v=snapValue(scale.value!,part(ev))
+  const n=e==='lo'?Math.min(v,props.modelValue.hi??Infinity):Math.max(v,props.modelValue.lo??-Infinity)
+  if(n!==props.modelValue[e])commit(e,n)
+}
+function cancel(){drag=null;flash.value=null}
+function key(e:End,ev:KeyboardEvent){
+  if(ev.key==='Delete'||ev.key==='Backspace'){ev.preventDefault();commit(e,null);return}
+  if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(ev.key))return
+  ev.preventDefault()
+  const s=scale.value!, v=props.modelValue[e]
+  const d=ev.key==='ArrowLeft'||ev.key==='ArrowDown'?-1:1
+  commit(e,v===null?(e==='lo'?s.start:s.end):Number(fmt(v+d*s.step)))
 }
 </script>
-
 <template>
-  <div class="rf" :class="{ 'rf--disabled': disabled }">
-    <div class="rf__head">
-      <span class="rf__label">
-        {{ label }}
-        <small v-if="unit" class="rf__unit">{{ unit }}</small>
-        <InfoTip v-if="info" :title="label" :formula="info.formula" :source="info.source" :frequency="info.frequency" :computed="info.computed" />
-      </span>
-      <span class="rf__summary num" :class="{ 'rf__summary--on': active }">{{ summary }}</span>
+  <section class="rf" :data-field="field" :class="{chosen:active}">
+    <div class="rf-header">
+      <button type="button" class="rf-title" :aria-expanded="expanded" @click="expanded=!expanded">
+        <span>{{ name }}</span>
+        <small v-if="!expanded" class="num">{{ disabledReason ? '暂无数据' : rangeText(modelValue,unit) }}</small>
+      </button>
+      <InfoTip :title="name" :formula="meta.formula" :source="meta.source" :frequency="meta.frequency"/>
+      <button type="button" class="pin" role="switch" :aria-label="name+' 设为常用'" :aria-checked="favorite" @click="emit('pin',field)"><span>常用</span></button>
     </div>
-    <div class="rf__body">
-      <div class="rf__slider">
-        <div class="rf__track" aria-hidden="true"></div>
-        <div class="rf__fill" :style="fillStyle" aria-hidden="true"></div>
-        <input
-          class="rf__range"
-          type="range"
-          :min="min"
-          :max="max"
-          :step="step"
-          :value="loVal"
-          :disabled="disabled"
-          :aria-label="`${label}下限`"
-          @input="onLo(Number(($event.target as HTMLInputElement).value))"
-        />
-        <input
-          class="rf__range"
-          type="range"
-          :min="min"
-          :max="max"
-          :step="step"
-          :value="hiVal"
-          :disabled="disabled"
-          :aria-label="`${label}上限`"
-          @input="onHi(Number(($event.target as HTMLInputElement).value))"
-        />
+    <div v-if="expanded" class="inside">
+      <div v-if="disabledReason" class="unavailable">
+        {{ disabledReason }}
+        <button v-if="field!=='chg60d' && !['peTtm','totalMv','volumeRatio','turnover','changePct'].includes(field)" @click="emit('finance')">更新财务</button>
+        <button v-if="active" @click="clear">移除条件</button>
       </div>
-      <div class="rf__inputs">
-        <input
-          v-model="loText"
-          class="input rf__input"
-          type="text"
-          inputmode="decimal"
-          placeholder="不限"
-          :disabled="disabled"
-          :aria-label="`${label}下限，可直接输入`"
-          @blur="commitLo"
-          @keydown="onKey"
-        />
-        <span class="rf__sep" aria-hidden="true">—</span>
-        <input
-          v-model="hiText"
-          class="input rf__input"
-          type="text"
-          inputmode="decimal"
-          placeholder="不限"
-          :disabled="disabled"
-          :aria-label="`${label}上限，可直接输入`"
-          @blur="commitHi"
-          @keydown="onKey"
-        />
-        <button v-if="active && !disabled" type="button" class="rf__clear" aria-label="清除该条件" @click="clear">清除</button>
-      </div>
+      <template v-else>
+        <div class="limits">
+          <template v-for="e in ends" :key="e">
+            <input :ref="el=>inputs[e]=el as HTMLInputElement" v-model="draft[e]" class="bound num" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="done"
+              :aria-label="name+label(e)+'，'+unit" :placeholder="focus===e?label(e):'∞'" @focus="focus=e" @blur="finish(e)" @keydown.enter="inputs[e]?.blur()" />
+            <button type="button" :class="['bat',e]" :aria-label="name+(e==='lo'?'提高下限':'降低上限')" @click="hit(e,$event)"><svg viewBox="0 0 44 44" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(42 22 22)" stroke="#121f33" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">
+<path d="M16.7 3.7Q16.7 .6 22 .6Q27.3 .6 27.3 3.7L26.6 17.2Q26 21 24.5 25L23.7 38.4H20.3L19.5 25Q18 21 17.4 17.2Z" fill="#edbc82"/>
+<path d="M24.5 2.9L23.8 15Q23.7 19 22.3 24" fill="none" stroke="#bb7c49" stroke-width="1.3"/><path d="M19.4 4L20 15.8" fill="none" stroke="#fff0ce" stroke-width="1.45"/>
+<path d="M19.7 27.5H24.3L24 39H20Z" fill="#972c35"/><path d="M20.8 32.3L23.2 31M20.9 35.6L23.1 34.5" stroke="#fff4dc" stroke-width="1.25"/>
+<rect x="18.6" y="38.8" width="6.8" height="3.9" rx="1.55" fill="#edbc82"/></g></svg></button>
+          </template>
+          <span class="measure">{{ unit }}</span>
+        </div>
+        <div v-if="scale" class="slider">
+          <div ref="track" class="rail" :class="{dragging:flash}" @pointerdown="down" @pointermove="move($event)" @pointerup="move($event,true);cancel()" @pointercancel="cancel" @lostpointercapture="cancel">
+            <div class="base"></div>
+            <div class="fill" :style="{left:pos('lo')*100+'%', right:(1-pos('hi'))*100+'%'}"></div>
+            <i v-for="j in scale.count" :key="j" :style="{left:(j-1)*100/(scale.count-1)+'%'}"></i>
+            <button v-for="e in ends" :key="e" class="ball" type="button" role="slider" :aria-label="name+label(e)"
+              :aria-valuemin="Math.min(scale.start,modelValue[e]??scale.start)" :aria-valuemax="Math.max(scale.end,modelValue[e]??scale.end)"
+              :aria-valuenow="modelValue[e]??(e==='lo'?scale.start:scale.end)" :aria-valuetext="modelValue[e]===null?'不限':getText(e)+unit"
+              :style="{left:pos(e)*100+'%',zIndex:flash===e?3:1}" @keydown="key(e,$event)">
+              <img :ref="el=>balls[e]=el as HTMLElement" src="/favicon.svg" alt="" draggable="false" />
+            </button>
+          </div>
+          <div class="ticks num"><span>{{ scale.start }}</span><span>{{ scale.end }}</span></div>
+        </div>
+        <div class="meta">
+          <span v-if="error" role="alert">{{ error }}</span>
+          <button v-else-if="focus" type="button" @pointerdown.prevent="toggleSign">± 正负切换</button>
+          <span v-else>覆盖 {{ cover.toLocaleString() }} · 缺失 {{ (total-cover).toLocaleString() }}</span>
+          <button v-if="active" type="button" @click="clear">清除</button>
+          <span v-else-if="scale">轻击 {{ scale.step }}{{ unit }}</span>
+        </div>
+      </template>
     </div>
-    <p v-if="disabled && disabledReason" class="rf__reason">{{ disabledReason }}</p>
-  </div>
+  </section>
 </template>
-
 <style scoped>
-.rf {
-  padding: var(--s-3) 0;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.rf--disabled {
-  opacity: 0.6;
-}
-.rf__head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin-bottom: var(--s-2);
-}
-.rf__label {
-  font-weight: 500;
-}
-.rf__unit {
-  margin-left: var(--s-1);
-  font-size: var(--fs-12);
-  color: var(--text-tertiary);
-  font-weight: 400;
-}
-.rf__summary {
-  font-size: var(--fs-15);
-  color: var(--text-tertiary);
-}
-.rf__summary--on {
-  color: var(--accent);
-  font-weight: 600;
-}
-.rf__slider {
-  position: relative;
-  height: var(--tap-min);
-  display: flex;
-  align-items: center;
-}
-.rf__track,
-.rf__fill {
-  position: absolute;
-  top: 50%;
-  height: 4px;
-  border-radius: 2px;
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-.rf__track {
-  left: 8px;
-  right: 8px;
-  background: var(--border-subtle);
-}
-.rf__fill {
-  background: var(--accent);
-}
-.rf__range {
-  position: absolute;
-  left: 0;
-  right: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  background: transparent;
-  pointer-events: none;
-  -webkit-appearance: none;
-  appearance: none;
-}
-.rf__range:focus-visible {
-  outline: none;
-}
-.rf__range::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--bg-elevated);
-  border: 2px solid var(--accent);
-  box-shadow: 0 1px 4px oklch(0 0 0 / 0.2);
-  pointer-events: auto;
-  transition: transform var(--dur-micro) var(--ease);
-}
-.rf__range:active::-webkit-slider-thumb,
-.rf__range:focus-visible::-webkit-slider-thumb {
-  transform: scale(1.12);
-  background: var(--accent-soft);
-}
-.rf__range::-moz-range-thumb {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--bg-elevated);
-  border: 2px solid var(--accent);
-  pointer-events: auto;
-}
-.rf__inputs {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr auto;
-  align-items: center;
-  gap: var(--s-2);
-  margin-top: var(--s-1);
-}
-.rf__input {
-  min-height: var(--tap-min);
-  text-align: center;
-}
-.rf__sep {
-  color: var(--text-tertiary);
-}
-.rf__clear {
-  min-height: var(--tap-min);
-  padding: 0 var(--s-2);
-  font-size: var(--fs-12);
-  color: var(--accent);
-  white-space: nowrap;
-}
-.rf__reason {
-  margin: var(--s-1) 0 0;
-  font-size: var(--fs-12);
-  color: var(--warning);
-}
+.rf{border-bottom:1px solid var(--border-subtle);padding:3px 0}
+.rf-header,.rf-title,.meta,.unavailable{display:flex;align-items:center;gap:6px}
+.rf-header{min-height:46px;gap:2px}
+@media(max-width:365px){.rf-header .rf-title{font-size:14px}.rf-header :deep(.tip){width:29px}}
+.rf-title{flex:1;font-size:15px;font-weight:600;justify-content:space-between;text-align:left;min-width:0;min-height:44px;line-height:1.35}
+.rf-header :deep(.tip){width:36px;justify-content:center;flex-shrink:0}
+.rf-title small{flex-shrink:0;max-width:48%;font-weight:500;color:var(--text-tertiary);font-size:13px;text-align:right;overflow-wrap:anywhere}
+.chosen .rf-title small,.chosen .rf-title span{color:var(--accent)}
+.pin{min-height:44px;flex-shrink:0;touch-action:manipulation}
+.pin span{background:var(--bg-sunken);border-radius:20px;color:var(--text-secondary);display:flex;gap:4px;width:60px;height:28px;padding:3px;align-items:center;font-size:11px;font-weight:600}
+.pin span:before{flex-shrink:0;content:"";width:22px;height:22px;background:#fff;box-shadow:0 1px 4px #17121825;border-radius:50%}
+.pin[aria-checked=true] span{background:#852c36;flex-direction:row-reverse;color:#fff}
+.limits{display:grid;grid-template-columns:minmax(0,1fr) 44px 42px 44px minmax(0,1fr);align-items:center}
+.bound{min-width:0;width:100%;background:var(--bg-sunken);height:42px;padding:0 3px;text-align:center;border:1px solid transparent;border-radius:11px;color:var(--text-primary);font-size:17px;font-weight:600}
+.bound:focus{border-color:var(--accent);outline:0}
+.bound::placeholder{color:var(--text-secondary);font-weight:500}
+.bound:last-of-type{grid-column:5;grid-row:1}
+.bat{height:44px;display:grid;place-items:center;touch-action:manipulation;grid-row:1}
+.bat svg{width:35px;height:35px;transform-origin:17% 85%;overflow:visible}
+.bat.lo{grid-column:2}.bat.hi{grid-column:4;transform:scaleX(-1)}
+.measure{grid-row:1;grid-column:3;text-align:center;font-size:13px;color:var(--text-secondary)}
+.slider{padding:0 18px;margin-top:4px;user-select:none;-webkit-user-select:none}
+.rail{height:44px;position:relative;touch-action:pan-y;cursor:pointer}
+.rail:before{content:'';position:absolute;inset:0 -16px}
+.base,.fill,.rail i{position:absolute;top:calc(50% - 2px);border-radius:6px;height:4px;pointer-events:none}
+.base{background:var(--border-strong);width:100%}.fill{background:var(--accent)}
+.rail i{width:4px;height:9px;top:calc(50% - 4.5px);margin-left:-2px;background:var(--text-secondary)}
+.ball{width:44px;height:44px;display:grid;place-items:center;position:absolute;top:0;margin-left:-22px;touch-action:pan-y}
+.ball img{border-radius:50%;height:25px;width:25px;box-shadow:0 1px 4px #0003;pointer-events:none}
+.ticks,.meta,.unavailable{font-size:12px;color:var(--text-secondary);display:flex;justify-content:space-between}
+.ticks{margin:-7px -6px 0;line-height:1.2}
+.meta{min-height:30px;padding-bottom:3px;color:var(--text-secondary)}
+.meta button,.unavailable button,.meta [role=alert]{font-size:13px;color:var(--accent);font-weight:600;min-height:34px;min-width:44px}
+.unavailable{line-height:1.5;padding:4px 0 10px;flex-wrap:wrap}
+@media(prefers-reduced-motion:no-preference){.rail:not(.dragging) .ball,.rail:not(.dragging) .fill{transition:left .13s ease-out,right .13s ease-out}}
 </style>

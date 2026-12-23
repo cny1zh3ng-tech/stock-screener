@@ -53,6 +53,7 @@ async function confirmRemove() {
       <button type="button" @click="adding = !adding">{{ adding ? '收起' : '添加' }}</button>
       <button v-if="watch.items.length" type="button" @click="editing = !editing">{{ editing ? '完成' : '编辑' }}</button>
     </PageHeader>
+    <p class="as-of num" v-if="market.quoteTimeLabel">{{ market.quoteTimeLabel }} · 腾讯</p>
 
     <template v-if="adding">
       <StockSearch placeholder="输入代码或名称，点击结果加入自选" @select="onPick" />
@@ -60,7 +61,6 @@ async function confirmRemove() {
     </template>
 
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
-    <NoticeBar v-else-if="market.sourceNotice" kind="info" :text="market.sourceNotice" />
 
     <EmptyState
       v-if="!watch.items.length && !adding"

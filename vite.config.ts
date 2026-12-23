@@ -18,10 +18,12 @@ const httpsOptions = useHttps ? (hasLocalCert ? { key: readFileSync(keyFile), ce
 // https://vitejs.dev/config/
 export default defineConfig({
   base: './',
+  define: { __BUILD_ID__: JSON.stringify(process.env.GITHUB_SHA?.slice(0,7) || '本地版') },
   plugins: [
     vue(),
     ...(useHttps && !hasLocalCert ? [basicSsl()] : []),
     VitePWA({
+      injectRegister: false,
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
@@ -32,6 +34,7 @@ export default defineConfig({
         background_color: '#f6f2ea',
         display: 'standalone',
         orientation: 'portrait',
+        id: '/stock-screener/',
         start_url: './',
         scope: './',
         lang: 'zh-CN',
@@ -41,8 +44,10 @@ export default defineConfig({
           { src: 'icons/icon-maskable-512.png?v=5', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
-      // Service Worker 只缓存应用外壳，不缓存接口响应与静态数据包（行情必须实时）
+      // Service Worker 只缓存应用外壳，不缓存接口响应与静态数据包（收盘与财务包独立校验）
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,png,webp,mp4,woff2}'],
         runtimeCaching: [],
         navigateFallback: 'index.html',

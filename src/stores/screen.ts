@@ -1,14 +1,35 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { DEFAULT_SCREEN_OPTIONS, cloneConditions, countActiveConditions, emptyConditions, explainConditions, runFilter, sortRows, type ScreenConditions, type SortField } from '../core/screener'
+import { RANGE_FIELDS, isRangeActive, type RangeField, DEFAULT_SCREEN_OPTIONS, cloneConditions, countActiveConditions, emptyConditions, explainConditions, runFilter, sortRows, type ScreenConditions, type SortField } from '../core/screener'
 import { useMarketStore } from './market'
 import { useSettingsStore } from './settings'
 
 export const TEMPLATE_LIMIT = 50
 
+const preferenceKey = 'hitting.conditions.v6'
+function previousConditions() {
+  const c=emptyConditions()
+  try {
+    const saved=JSON.parse(localStorage.getItem(preferenceKey) || 'null') as ScreenConditions | null
+    if (!saved) return c
+    for (const f of RANGE_FIELDS) {
+      const r=saved.ranges?.[f]
+      if (r && [r.lo,r.hi].every(v=>v===null||Number.isFinite(v)) && (r.hi===null||r.lo===null||r.lo<=r.hi)) c.ranges[f]=r
+    }
+    if (saved.st==='st'||saved.st==='non_st') c.st=saved.st
+    for (const key of ['sw','em','concepts','regions','tags'] as const) {
+      if (Array.isArray(saved[key])) c[key]=saved[key].filter(v=>typeof v==='string')
+    }
+  } catch { /* No persistent storage in this environment. */ }
+  return c
+}
+
 /** 当前筛选条件、排序与结果 */
 export const useScreenStore = defineStore('screen', () => {
-  const conditions = ref<ScreenConditions>(emptyConditions())
+  const conditions = ref<ScreenConditions>(previousConditions())
+  watch(conditions, c=>{
+    try { localStorage.setItem(preferenceKey,JSON.stringify(c)) } catch { /* in-memory only */ }
+  },{deep:true})
   const sortField = ref<SortField>('totalMv')
   const sortDesc = ref(true)
   /** 是否覆盖默认排除开关（null = 跟随设置） */
@@ -27,9 +48,19 @@ export const useScreenStore = defineStore('screen', () => {
     }
   })
 
+  const coverage = computed(() => {
+    const snap = useMarketStore().snapshot
+    const counts = {} as Record<RangeField, number>
+    for (const f of RANGE_FIELDS) {
+      counts[f] = 0
+      if (snap) for (const n of snap.columns[f]) if (Number.isFinite(n)) counts[f]++
+    }
+    return counts
+  })
+  const blocked = computed(() => RANGE_FIELDS.filter(f => isRangeActive(conditions.value.ranges[f]) && !coverage.value[f]))
   const filterResult = computed(() => {
     const snap = useMarketStore().snapshot
-    if (!snap) return null
+    if (!snap || blocked.value.length) return null
     const t0 = performance.now()
     const r = runFilter(snap, conditions.value, options.value)
     const rows = sortRows(snap, r.rows, sortField.value, sortDesc.value)
@@ -74,7 +105,7 @@ export const useScreenStore = defineStore('screen', () => {
     }
   }
 
-  return { conditions, sortField, sortDesc, excludeSuspended, excludeNew, lastAppliedAt, activeCount, options, filterResult, breakdown, reset, applyTemplate, toTemplatePayload }
+  return { coverage, blocked, conditions, sortField, sortDesc, excludeSuspended, excludeNew, lastAppliedAt, activeCount, options, filterResult, breakdown, reset, applyTemplate, toTemplatePayload }
 })
 
 function logPerf(metric: string, ms: number) {

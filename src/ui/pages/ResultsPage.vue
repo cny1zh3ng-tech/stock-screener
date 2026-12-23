@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { fmt as numeric, unitOf } from '../hitting/model'
+import type { RangeField } from '../../core/screener'
 import PageHeader from '../components/PageHeader.vue'
 import EmptyState from '../components/EmptyState.vue'
 import NoticeBar from '../components/NoticeBar.vue'
@@ -54,8 +56,8 @@ const conditionText = computed(() => {
     if (!r || (r.lo === null && r.hi === null)) continue
     const m = FIELD_META[f as keyof typeof FIELD_META]
     if (!m) continue
-    const fmt = (v: number) => (v / m.scale).toFixed(m.digits)
-    parts.push(`${m.label} ${fmtRange(r, fmt)}${m.unit}`)
+    const fmt = (v: number) => numeric(v / m.scale)
+    parts.push(`${m.label} ${fmtRange(r, fmt)}${unitOf(f as RangeField)}`)
   }
   if (c.st !== 'all') parts.push(c.st === 'st' ? '仅 ST' : '仅非 ST')
   if (c.sw.length) parts.push(`申万 ${c.sw.join('、')}`)
@@ -113,11 +115,11 @@ function toScreen() {
 
     <div class="results__meta">
       <button type="button" class="results__echo" :aria-expanded="showConditions" @click="showConditions = !showConditions">
-        <span class="results__count num">共 {{ rows.length }} 只<template v-if="excluded">（已排除 {{ excluded }} 只）</template></span>
+        <span v-if="screen.blocked.length" class="results__count">条件缺少数据</span><span v-else class="results__count num">共 {{ rows.length }} 只<template v-if="excluded">（已排除 {{ excluded }} 只）</template></span>
         <span class="results__toggle tertiary">{{ showConditions ? '收起条件' : '展开条件' }}</span>
       </button>
       <p v-if="showConditions" class="results__conds tertiary">{{ conditionText || '未设置条件，显示全部股票' }}<template v-if="lossMaking">；已排除 {{ lossMaking }} 只亏损股（PE ≤ 0）</template></p>
-      <p class="results__time tertiary num">基于 {{ market.quoteTimeLabel ?? '缓存' }} 行情数据</p>
+      <p class="results__time tertiary num">{{ market.quoteTimeLabel || '—' }} · 财报 {{ market.financeLatestReport || '—' }}</p>
     </div>
 
     <NoticeBar v-if="market.error" kind="error" :text="market.error" :action-text="market.errorActionText" @action="market.retryLast()" />
@@ -128,6 +130,7 @@ function toScreen() {
 
     <div class="results__body">
       <SkeletonList v-if="!market.snapshot" :rows="10" />
+      <EmptyState v-else-if="screen.blocked.length" title="条件缺少数据" description="本期数据不足以完成筛选，请更新财务或移除缺少数据的条件。" action-text="返回筛选" @action="toScreen" />
       <EmptyState
         v-else-if="!rows.length"
         title="没有符合条件的股票"
@@ -222,6 +225,7 @@ function toScreen() {
   font-size: var(--fs-12);
 }
 .results__conds {
+  max-height:16dvh;overflow:auto;
   margin: 0 0 var(--s-1);
   font-size: var(--fs-12);
 }
@@ -229,6 +233,7 @@ function toScreen() {
   margin: 0;
   font-size: var(--fs-12);
 }
+.results__sort{color:var(--accent);font-weight:600;background:var(--accent-soft);border:none}
 .results__toolbar {
   display: flex;
   justify-content: flex-end;
@@ -266,9 +271,10 @@ function toScreen() {
 .rrow__line {
   display: flex;
   align-items: baseline;
-  gap: var(--s-2);
+  width:100%; gap: var(--s-2);
 }
 .rrow__name {
+  overflow:hidden;text-overflow:ellipsis;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -287,8 +293,9 @@ function toScreen() {
 .rrow__metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, auto));
-  justify-content: start;
-  column-gap: var(--s-3);
+  justify-content: space-between;
+  width:100%;
+  column-gap: var(--s-2);
   row-gap: 2px;
   font-size: var(--fs-12);
   color: var(--text-secondary);

@@ -9,6 +9,7 @@ import { useMarketStore } from './stores/market'
 import { useWatchStore } from './stores/watch'
 import { usePortfolioStore } from './stores/portfolio'
 import { useTemplateStore } from './stores/templates'
+import { updateReady, applyUpdate } from './update'
 import { TAB_PATHS } from './router'
 
 const route = useRoute()
@@ -39,6 +40,7 @@ async function retry() {
   </RouterView>
   <BottomTabs v-if="showTabs" />
   <ToastHost />
+  <button v-if="updateReady && !['trade-new','trade-edit','alert','templates'].includes(String(route.name))" type="button" class="apply" @click="applyUpdate">新版已就绪，点此更新</button>
 
   <div v-if="(firstSyncing || firstSyncFailed) && route.path !== '/screen'" class="boot" role="alert">
     <div class="boot__inner">
@@ -61,6 +63,7 @@ async function retry() {
 </template>
 
 <style scoped>
+.apply{position:fixed;z-index:55;top:var(--safe-top);left:50%;transform:translateX(-50%);white-space:nowrap;padding:12px 18px;border-radius:16px;background:var(--accent);color:var(--text-on-color)}
 .boot {
   position: fixed;
   inset: 0;

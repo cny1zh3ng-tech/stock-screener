@@ -25,8 +25,8 @@
   --down: oklch(0.6 0.15 150);
   --up-soft: oklch(0.62 0.2 27 / 0.08);
   --down-soft: oklch(0.6 0.15 150 / 0.08);
-  --accent: oklch(0.5 0.1 250);
-  --accent-soft: oklch(0.5 0.1 250 / 0.1);
+  --accent: #852c36;
+  --accent-soft: #852c3614;
   --danger: oklch(0.55 0.19 25);
   --danger-soft: oklch(0.55 0.19 25 / 0.1);
   --warning: oklch(0.6 0.14 70);
@@ -54,8 +54,8 @@
     --down: oklch(0.72 0.16 150);
     --up-soft: oklch(0.7 0.19 25 / 0.12);
     --down-soft: oklch(0.72 0.16 150 / 0.12);
-    --accent: oklch(0.72 0.1 250);
-    --accent-soft: oklch(0.72 0.1 250 / 0.15);
+    --accent: #f19e9f;
+    --accent-soft: #f19e9f20;
     --danger: oklch(0.68 0.17 25);
     --danger-soft: oklch(0.68 0.17 25 / 0.15);
     --warning: oklch(0.72 0.12 75);

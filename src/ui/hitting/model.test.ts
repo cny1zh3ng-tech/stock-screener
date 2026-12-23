@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { adjust, preset, quickRanges, rangeText, strikeState } from './model'
+import { nudge, scaleFor, group, snapValue, rangeText, strikeState } from './model'
+import { RANGE_FIELDS } from '../../core/screener'
 import { FIELD_META } from '../../core/metrics'
 
 describe('Hitting • live screening', () => {
@@ -18,18 +19,31 @@ describe('Hitting • live screening', () => {
     expect(strikeState(0, 5368).pose).toBe(0)
     expect(strikeState(0, 0).percent).toBe('等待行情')
   })
-  it('uses percentage points for ROE and yuan in the snapshot for market caps', () => {
-    expect(preset('roe', 15).lo! * FIELD_META.roe.scale).toBe(15)
-    expect(rangeText(preset('roe', 15), '%')).toBe('≥ 15%')
-    expect(preset('peTtm', 20)).toEqual({ lo: null, hi: 20 })
-    const cap = preset('totalMv', 300)
-    expect([cap.lo!, cap.hi!].map((n) => n * FIELD_META.totalMv.scale)).toEqual([5e9, 3e10])
+  it('uses percentage points and yuan without rescaling input twice', () => {
+    expect(15 * FIELD_META.roe.scale).toBe(15)
+    expect(rangeText({lo:15,hi:null}, '%')).toBe('≥ 15%')
+    expect(300 * FIELD_META.totalMv.scale).toBe(3e10)
+    expect([0,1,2].map(g=>RANGE_FIELDS.filter(f=>group(f)===g).length)).toEqual([10,7,30])
   })
-  it('preserves custom opposite bounds and never inverts limits when nudging', () => {
-    expect(adjust(quickRanges[0], { lo: 0, hi: null }, -1).lo).toBe(0)
-    expect(adjust(quickRanges[1], { lo: null, hi: 200 }, 1).hi).toBe(200)
-    expect(adjust(quickRanges[2], { lo: 20, hi: 130 }, 1)).toEqual({ lo: 20, hi: 140 })
-    expect(adjust(quickRanges[0], { lo: 15, hi: 15.5 }, 1)).toEqual({ lo: 15.5, hi: 15.5 })
-    expect(adjust(quickRanges[1], { lo: 10, hi: 10 }, -1)).toEqual({ lo: 10, hi: 10 })
+  it.each(RANGE_FIELDS)('has consistent units and precision for %s',f=>{
+    const scale=scaleFor(f)
+    if(!scale){
+      expect(nudge(f,{lo:null,hi:null},'lo')).toBeNull()
+      expect(nudge(f,{lo:0,hi:1},'lo')).toBe(FIELD_META[f].unit==='元'?0.1:1)
+      return
+    }
+    expect([10,11]).toContain(scale.count)
+    expect(snapValue(scale,-1)).toBe(scale.start)
+    expect(snapValue(scale,1.5)).toBe(scale.end)
+    let lo=nudge(f,{lo:null,hi:null},'lo')
+    let hi=nudge(f,{lo:null,hi:null},'hi')
+    for(let j=0;j<10;j++){
+      lo=nudge(f,{lo,hi},'lo')
+      hi=nudge(f,{lo,hi},'hi')
+    }
+    expect(lo).toBeCloseTo(scale.start+scale.gap)
+    expect(hi).toBeCloseTo(scale.end-scale.gap)
+    expect(nudge(f,{lo:1,hi:1},'lo')).toBe(1)
+    expect(nudge(f,{lo:1,hi:1},'hi')).toBe(1)
   })
 })

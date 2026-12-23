@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
 import NoticeBar from '../components/NoticeBar.vue'
@@ -10,7 +10,6 @@ import { useMarketStore } from '../../stores/market'
 import { useWatchStore } from '../../stores/watch'
 import { usePortfolioStore } from '../../stores/portfolio'
 import { useToast } from '../../composables/useToast'
-import { fetchDividends } from '../../data/sources/eastmoney'
 import { FIELD_META } from '../../core/metrics'
 import { boardOf, resultRow } from '../../core/screener'
 import { formatDate } from '../../core/money'
@@ -38,24 +37,6 @@ const position = computed(() => portfolio.positionOf(props.code))
 const dividends = computed(() => market.dividendsOf(props.code))
 
 const missing = computed(() => !!market.snapshot && !row.value)
-
-const dividendLoading = ref(false)
-const dividendError = ref<string | null>(null)
-
-onMounted(async () => {
-  if (!dividends.value.length && stock.value) {
-    dividendLoading.value = true
-    try {
-      const records = await fetchDividends(props.code)
-      await market.mergeDividendsForCode(props.code, records)
-      dividendError.value = null
-    } catch {
-      dividendError.value = '分红明细暂时无法获取，股息支付率可能显示为 —。'
-    } finally {
-      dividendLoading.value = false
-    }
-  }
-})
 
 const pendingRemoveWatch = ref(false)
 const resyncing = ref(false)
@@ -108,7 +89,7 @@ const reportLabel = computed(() => indicator.value?.latestReport ?? '—')
             <Num :value="quote.changePct" kind="signedPct" class="hero__pct" />
           </span>
         </div>
-        <p class="tertiary num hero__time">更新于 {{ market.quoteTimeLabel ?? '—' }} · {{ stock?.isSt ? 'ST' : '' }} {{ stock?.listDate ? `上市 ${formatDate(new Date(stock.listDate + 'T00:00:00').getTime())}` : '' }}</p>
+        <p class="tertiary num hero__time">{{ market.quoteTimeLabel || '—' }} {{ stock?.isSt ? '· ST' : '' }} {{ stock?.listDate ? `上市 ${formatDate(new Date(stock.listDate + 'T00:00:00').getTime())}` : '' }}</p>
       </section>
 
       <section class="section" aria-labelledby="d-metrics">
@@ -193,9 +174,7 @@ const reportLabel = computed(() => indicator.value?.latestReport ?? '—')
 
       <section class="section" aria-labelledby="d-div">
         <h2 id="d-div" class="section-title">近期分红</h2>
-        <NoticeBar v-if="dividendError" kind="warning" :text="dividendError" />
-        <p v-else-if="dividendLoading" class="tertiary">正在获取分红明细…</p>
-        <p v-else-if="!dividends.length" class="tertiary">近 12 个月没有已实施的分红。</p>
+        <p v-if="!dividends.length" class="tertiary">本机财务包暂无近 12 个月分红明细，可在设置中更新财务。</p>
         <table v-else class="tbl">
           <thead>
             <tr><th>除权除息日</th><th>每股税前派息</th></tr>

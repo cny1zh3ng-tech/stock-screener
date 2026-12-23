@@ -1,5 +1,5 @@
+import type { RangeCond, RangeField } from '../../core/screener'
 import { FIELD_META } from '../../core/metrics'
-import type { RangeCond } from '../../core/screener'
 
 /** Six film poses sampled from the original continuous curve. Zero hits returns to rest. */
 export function strikeState(count: number, total: number) {
@@ -13,35 +13,44 @@ export function strikeState(count: number, total: number) {
   }
 }
 
-export const quickRanges = [
-  { field: 'roe', label: '净资产收益率 ROE', values: [5, 10, 15, 20], initial: 15, step: 1 },
-  { field: 'peTtm', label: '市盈率 PE', values: [10, 15, 20, 30], initial: 20, step: 1 },
-  { field: 'totalMv', label: '总市值', values: [100, 200, 300, 500], initial: 300, step: 10 },
-] as const
-type Spec = (typeof quickRanges)[number]
-export type QuickField = Spec['field']
-
-// All values here are displayed units. ScreenerPage owns conversion to snapshot units.
-export function preset(field: QuickField, value: number): RangeCond {
-  if (field === 'roe') return { lo: value, hi: null }
-  return { lo: field === 'totalMv' ? 50 : null, hi: value }
+export type End = 'lo'|'hi'
+export type Scale = {start:number; gap:number; count:number; end:number; step:number}
+// The stop count includes both endpoints. The tenth-steps are not extra drag stops.
+const stops:Partial<Record<RangeField,[number,number,number?]>>={
+  roe:[5,5],payout:[10,10],changePct:[-10,2,11],turnover:[1,1],chg60d:[-50,10,11],
+  debtRatio:[10,10],grossMargin:[10,10],netMargin:[5,5],periodExpenseRatio:[5,5],roa:[2,2],
+  peTtm:[5,5],pb:[0.5,0.5],pcf:[5,5],volumeRatio:[0.5,0.5],
+  currentRatio:[0.5,0.5],quickRatio:[0.5,0.5],ncfRatio:[-1,0.5,11],
 }
-
-export function adjust(spec: Spec, range: RangeCond, direction: number): RangeCond {
-  const key = spec.field === 'roe' ? 'lo' : 'hi'
-  const start = range[key] ?? spec.initial
-  const { min, max } = FIELD_META[spec.field]
-  const value = Math.max(min, Math.min(max, Math.round((start + spec.step * direction) * 1e6) / 1e6))
-  const result = range.lo == null && range.hi == null ? preset(spec.field, value) : { ...range, [key]: value }
-  if (key === 'hi') result.hi = Math.max(result.lo ?? 0, value)
-  else if (result.hi != null) result.lo = Math.min(result.hi, value)
-  return result
+export function scaleFor(field:RangeField):Scale|null {
+  const s=stops[field]
+  if(!s)return null
+  const [start,gap,count=10]=s
+  return {start,gap,count,end:start+gap*(count-1),step:gap/10}
 }
-
-export function rangeText(r: RangeCond, unit: string) {
-  const format = (n: number) => String(+n.toFixed(6))
-  if (r.lo != null && r.hi != null) return format(r.lo) + '–' + format(r.hi) + unit
-  if (r.lo != null) return '≥ ' + format(r.lo) + unit
-  if (r.hi != null) return '≤ ' + format(r.hi) + unit
+export function group(field:RangeField){
+  return FIELD_META[field].unit==='%'?0:scaleFor(field)?1:2
+}
+export function unitOf(field:RangeField){
+  const unit=FIELD_META[field].unit
+  return unit==='亿'?'亿元':unit==='元'?'元/股':unit||'倍'
+}
+export const fmt=(n:number)=>String(Number(n.toFixed(6)))
+export const clamp=(n:number)=>Math.max(0,Math.min(1,n))
+export function nudge(field:RangeField,r:RangeCond,side:End):number|null{
+  const scale=scaleFor(field)
+  const v=r[side]
+  const step=scale?.step??(FIELD_META[field].unit==='元'?0.1:1)
+  if(v===null&&!scale)return null
+  const n=v===null?(side==='lo'?scale!.start:scale!.end):Number(fmt(v+(side==='lo'?step:-step)))
+  return side==='lo'?Math.min(n,r.hi??Infinity):Math.max(n,r.lo??-Infinity)
+}
+export function snapValue(scale:Scale,part:number){
+  return Number(fmt(scale.start+Math.round(clamp(part)*(scale.count-1))*scale.gap))
+}
+export function rangeText(r:RangeCond,unit:string){
+  if(r.lo!=null&&r.hi!=null)return fmt(r.lo)+'–'+fmt(r.hi)+unit
+  if(r.lo!=null)return '≥ '+fmt(r.lo)+unit
+  if(r.hi!=null)return '≤ '+fmt(r.hi)+unit
   return '不限'
 }

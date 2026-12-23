@@ -558,8 +558,8 @@ button.chip {
   *::after {
     animation-duration: 150ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 150ms !important;
-    transform: none !important;
+    transition-duration: 0ms !important;
+    /* Keep positioning, SVG geometry and mirrored controls intact. */
   }
   .vlist__window {
     transform: translateY(var(--vlist-offset, 0px)) !important;
@@ -587,3 +587,28 @@ button.chip {
     transform: translateX(0);
   }
 }
+
+.as-of{font-size:var(--fs-12);color:var(--text-secondary);margin:0 0 16px}
+.page h1 {letter-spacing:-.02em}
+.page .group-label{color:var(--accent);font-weight:600}
+.page .row__title{font-weight:500}
+.page .row__sub{font-variant-numeric:tabular-nums}
+.page .btn--primary{font-weight:600}
+
+/* Keep the date visible and give the account total its own line on small screens. */
+.page section.summary, .page button.hold {
+  grid-template-columns: minmax(0,1fr) minmax(0,1fr);
+  gap: 14px 12px; border: 1px solid var(--border-subtle);
+  background:var(--bg-surface); padding:16px;
+  border-radius:16px; overflow-wrap:anywhere;
+}
+.page .summary__item:first-child, .page .hold__item:first-child {
+  grid-column:1/-1;font-size:clamp(21px,6.5vw,30px);letter-spacing:-.03em;font-weight:600;
+  border-bottom:1px solid var(--border-subtle);padding-bottom:10px;
+}
+.page .hold__item:not(:first-child),.page .summary__item:not(:first-child){
+  font-size:clamp(14px,4vw,18px);align-items:flex-start;
+}
+.page .hold__label,.page .summary__label{color:var(--text-secondary);letter-spacing:0}
+.page .hold__item:nth-child(2) .num:last-child {font-size:var(--fs-12)}
+.page .section-title small,.page .as-of{font-weight:400}

@@ -4,16 +4,15 @@ import { useRouter } from 'vue-router'
 import StrikeZone from '../hitting/StrikeZone.vue'
 import QuickRanges from '../hitting/QuickRanges.vue'
 import NoticeBar from '../components/NoticeBar.vue'
-import RangeFilter, { type RangeInfo } from '../components/RangeFilter.vue'
+import { group, unitOf, fmt as numeric } from '../hitting/model'
 import MultiSelectField from '../components/MultiSelectField.vue'
 import SegmentedControl from '../components/SegmentedControl.vue'
 import Toggle from '../components/Toggle.vue'
-import SortSheet from '../components/SortSheet.vue'
 import { useScreenStore } from '../../stores/screen'
 import { useMarketStore } from '../../stores/market'
 import { FIELD_META, type FieldMeta } from '../../core/metrics'
 import { MODULE_FIELDS, type FinModule } from '../../core/finmetrics'
-import { hasColumnData, isFinField, type RangeField, type Snapshot } from '../../core/screener'
+import { RANGE_FIELDS, type RangeField } from '../../core/screener'
 import { reportTypeOf } from '../../data/sources/eastmoney'
 import { SW_UNCLASSIFIED } from '../../types'
 
@@ -28,6 +27,8 @@ let leaving = false
 onBeforeUnmount(() => { leaving = true })
 async function showResults() {
   if (swinging.value || !resultCount.value) return
+  screen.sortField = 'totalMv'
+  screen.sortDesc = true
   swinging.value = true
   try {
     await zone.value?.swing()
@@ -45,10 +46,6 @@ const progressLabel = computed(() => {
 
 const meta: Record<string, FieldMeta> = FIELD_META
 
-function infoOf(m: FieldMeta): RangeInfo {
-  return { formula: m.formula, source: m.source, frequency: m.frequency, computed: m.computed }
-}
-
 function getUiRange(field: RangeField): { lo: number | null; hi: number | null } {
   const r = screen.conditions.ranges[field]
   const s = meta[field].scale
@@ -62,15 +59,27 @@ function setUiRange(field: RangeField, v: { lo: number | null; hi: number | null
   else cur[field] = next
 }
 
-const payoutDisabled = computed(() => !market.dividendReady)
-const payoutReason = '分红汇总数据准备中：请在电脑上运行静态数据脚本后刷新，该条件暂不可用'
-/** 腾讯行情不提供 60 日涨幅：快照里没有该数据时条件置灰 */
-const chg60dDisabled = computed(() => !market.chg60dAvailable)
-const CHG60D_REASON = '腾讯行情暂不提供该数据'
-const FIN_REASON = '财务报表尚未同步：请在设置中点击“同步财务数据”，或稍后重新打开应用'
-const FIN_EMPTY_REASON = '暂无该指标的数据（相关公司尚未披露，或数据源未提供）'
+const pinKey = 'hitting.pinned'
+function readPins(): RangeField[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(pinKey) ?? 'null')
+    if (Array.isArray(raw)) return [...new Set<RangeField>(raw.filter(f => RANGE_FIELDS.includes(f)))]
+  } catch { /* Local storage is optional. */ }
+  return ['roe', 'peTtm', 'totalMv']
+}
+const pins = ref(readPins())
+function togglePin(field:RangeField) {
+  pins.value = pins.value.includes(field) ? pins.value.filter(f=>f!==field) : [...pins.value,field]
+  try { localStorage.setItem(pinKey, JSON.stringify(pins.value)) } catch { /* session only */ }
+}
+function disabledReasonOf(field: RangeField) {
+  if (screen.coverage[field]) return ''
+  if (field === 'chg60d') return '当前收盘包没有 60 日涨幅，暂不可用。'
+  if (['peTtm','totalMv','turnover','changePct','volumeRatio'].includes(field)) return '本期收盘包未提供该指标。'
+  if (market.financeSyncing) return '正在读取财务包…'
+  return market.financeLatestReport ? '本期财报缺少计算该指标所需的数据。' : '尚未安装财务包，请联网更新。'
+}
 
-/* ---------- 条件模块（可点选） ---------- */
 type ModuleKey = 'market' | FinModule
 const MODULES: Array<{ key: ModuleKey; label: string; fields: RangeField[] }> = [
   { key: 'market', label: '行情估值', fields: ['peTtm', 'payout', 'roe', 'totalMv', 'changePct', 'turnover', 'volumeRatio', 'chg60d'] },
@@ -81,7 +90,7 @@ const MODULES: Array<{ key: ModuleKey; label: string; fields: RangeField[] }> = 
 ]
 const MODULE_TAB_KEY = 'screener.module'
 const activeModule = ref<ModuleKey>(readModule())
-const activeFields = computed(() => MODULES.find((m) => m.key === activeModule.value)?.fields ?? [])
+const activeFields = computed(() => (MODULES.find(m => m.key === activeModule.value)?.fields ?? []).slice().sort((a,b) => group(a)-group(b)))
 function readModule(): ModuleKey {
   const saved = typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem(MODULE_TAB_KEY)
   return saved && MODULES.some((m) => m.key === saved) ? (saved as ModuleKey) : 'market'
@@ -101,28 +110,6 @@ const finModuleNote = computed(() => {
   const d = market.finReportDate
   return `报告期 ${d ?? '—'}${d ? `（${reportTypeOf(d)}）` : ''} · 资产负债表为期末余额，利润表与现金流量表为最近四个季度合计 · 金额单位：亿元 · 银行、保险、证券等金融类公司暂无通用报表数据，设置报表条件时会被排除`
 })
-
-/** 当前快照里完全没有数据的报表字段（数据源未提供该项目的公司占全部时不置灰，只有全市场都为空才置灰） */
-const emptyFinFields = computed(() => {
-  const snap: Snapshot | null = market.snapshot
-  if (!snap) return new Set<string>()
-  const out = new Set<string>()
-  for (const f of activeFields.value) if (isFinField(f) && !hasColumnData(snap, f)) out.add(f)
-  return out
-})
-
-function isDisabled(f: RangeField): boolean {
-  if (f === 'payout') return payoutDisabled.value
-  if (f === 'chg60d') return chg60dDisabled.value
-  if (isFinField(f)) return !market.finReady || emptyFinFields.value.has(f)
-  return false
-}
-function disabledReasonOf(f: RangeField): string {
-  if (f === 'payout') return payoutReason
-  if (f === 'chg60d') return CHG60D_REASON
-  if (isFinField(f)) return market.finReady ? FIN_EMPTY_REASON : FIN_REASON
-  return ''
-}
 
 function fmtRange(r: { lo: number | null; hi: number | null }, fmt: (v: number) => string) {
   if (r.lo !== null && r.hi !== null) return `${fmt(r.lo)}~${fmt(r.hi)}`
@@ -165,8 +152,8 @@ const chips = computed(() => {
     const r = c.ranges[f]
     if (!r || (r.lo === null && r.hi === null)) continue
     const m = meta[f]
-    const fmt = (v: number) => (v / m.scale).toFixed(m.digits)
-    const text = `${fmtRange(r, fmt)}${m.unit}`
+    const fmt = (v: number) => numeric(v / m.scale)
+    const text = `${fmtRange(r, fmt)}${unitOf(f)}`
     out.push({ key: `range:${f}`, text: `${m.label} ${text}` })
   }
   if (c.st === 'non_st') out.push({ key: 'st', text: '仅非 ST' })
@@ -178,10 +165,7 @@ const chips = computed(() => {
   return out
 })
 
-// The three quick rows already show their thresholds. Keep the remaining filters visible.
-const visibleChips = computed(() => advanced.value ? chips.value : chips.value.filter(
-  chip => !['range:roe', 'range:peTtm', 'range:totalMv'].includes(chip.key),
-))
+const visibleChips = computed(() => chips.value.filter(c => advanced.value || !pins.value.some(f => c.key === 'range:'+f && !screen.blocked.includes(f))))
 
 function removeChip(key: string) {
   const c = screen.conditions
@@ -193,12 +177,6 @@ function removeChip(key: string) {
   else if (key.startsWith('range:')) delete c.ranges[key.slice(6) as RangeField]
 }
 
-const sortOpen = ref(false)
-const sortLabelNow = computed(() => {
-  const f = screen.sortField === 'code' ? '代码' : meta[screen.sortField as RangeField]?.label ?? screen.sortField
-  return `${f} ${screen.sortDesc ? '↓' : '↑'}`
-})
-
 const totalCount = computed(() => market.status === 'ready' ? market.snapshot?.n ?? 0 : 0)
 const resultCount = computed(() => totalCount.value ? screen.filterResult?.rows.length ?? 0 : 0)
 
@@ -206,33 +184,33 @@ onMounted(() => {
   if (market.status === 'ready') void market.ensureMarketFresh()
 })
 
-/** 数据不可用的条件不允许保留在已生效的条件里（包括套用模板带进来的条件） */
-watch(
-  () => [market.dividendReady, market.chg60dAvailable, market.finReady, market.snapshot, screen.conditions.ranges] as const,
-  () => {
-    const ranges = screen.conditions.ranges
-    for (const f of Object.keys(ranges) as RangeField[]) {
-      if (ranges[f] && disabledForData(f)) delete ranges[f]
-    }
-  },
-  { deep: true },
-)
-
-/** 仅因数据整体不可用而移除（单个字段全市场为空的情况在界面上置灰并提示，不自动移除） */
-function disabledForData(f: RangeField): boolean {
-  if (f === 'payout') return !market.dividendReady
-  if (f === 'chg60d') return !market.chg60dAvailable
-  if (isFinField(f)) return !market.finReady
-  return false
+const viewHeight = ref('')
+function fitKeyboard() {
+  const focused = document.activeElement
+  const editing = focused instanceof HTMLInputElement && focused.classList.contains('bound')
+  const vp = window.visualViewport
+  viewHeight.value = editing && vp && vp.height < innerHeight - 75 ? vp.height+'px' : ''
+  if (editing) requestAnimationFrame(() => focused.scrollIntoView({block:'nearest'}))
 }
+onMounted(() => {
+  window.visualViewport?.addEventListener('resize', fitKeyboard)
+  document.addEventListener('focusin', fitKeyboard)
+  document.addEventListener('focusout', fitKeyboard)
+})
+onBeforeUnmount(() => {
+  window.visualViewport?.removeEventListener('resize', fitKeyboard)
+  document.removeEventListener('focusin', fitKeyboard)
+  document.removeEventListener('focusout', fitKeyboard)
+})
 </script>
 
 <template>
-  <main class="page page--tab page--tab-bar screener">
-    <StrikeZone ref="zone" :count="resultCount" :total="totalCount" />
+  <main class="page page--tab page--tab-bar screener" :class="{typing:!!viewHeight}" :style="{height:viewHeight}">
+    <StrikeZone ref="zone" :unavailable="!!screen.blocked.length" :count="resultCount" :total="totalCount" />
     <div class="sc-sheet" :inert="swinging || undefined">
     <header class="sc-head">
-      <h2 class="sc-title">已选条件　{{ chips.length }}</h2>
+      <h2 class="sc-title">已选条件 <span class="num">{{ chips.length }}</span></h2>
+      <span class="sc-date num" v-if="market.quoteTimeLabel">{{ market.quoteTimeLabel }}</span>
       <button type="button" class="sc-link" :disabled="!totalCount" @click="router.push('/templates')">模板</button>
     </header>
 
@@ -255,7 +233,10 @@ function disabledForData(f: RangeField): boolean {
     </div>
 
     <template v-else>
-      <QuickRanges :read="getUiRange" @change="setUiRange" />
+      <p v-if="screen.blocked.length" role="status" class="sc-source">{{ screen.blocked.map(f=>meta[f].label).join('、') }} 缺少数据。请更新数据或移除对应条件。</p>
+      <p v-if="market.lastFinanceError" class="sc-source">{{ market.lastFinanceError }}</p>
+      <QuickRanges v-if="pins.length" quick :fields="pins" :pinned="pins" :coverage="screen.coverage" :total="totalCount" :reason="disabledReasonOf" :read="getUiRange" @change="setUiRange" @pin="togglePin" @finance="market.syncFinance()" />
+      <p v-else class="sc-source tertiary">在全部指标中打开「常用」，即可固定在这里。</p>
       <button type="button" class="sc-expand" :aria-expanded="advanced" aria-controls="all-fields" @click="advanced = !advanced">{{ advanced ? '收起全部条件　−' : '全部指标与板块　＋' }}</button>
       <div v-if="advanced" id="all-fields">
       <div class="sc-tabs" role="tablist" aria-label="条件分类">
@@ -274,21 +255,7 @@ function disabledForData(f: RangeField): boolean {
         </button>
       </div>
       <p v-if="finModuleNote" class="sc-module-note tertiary">{{ finModuleNote }}</p>
-      <RangeFilter
-        v-for="f in activeFields"
-        :key="f"
-        :label="meta[f].label"
-        :unit="meta[f].unit"
-        :min="meta[f].min"
-        :max="meta[f].max"
-        :step="meta[f].step"
-        :digits="meta[f].digits"
-        :model-value="getUiRange(f)"
-        :disabled="isDisabled(f)"
-        :disabled-reason="disabledReasonOf(f)"
-        :info="infoOf(meta[f])"
-        @update:model-value="setUiRange(f, $event)"
-      />
+      <QuickRanges :fields="activeFields" :pinned="pins" :coverage="screen.coverage" :total="totalCount" :reason="disabledReasonOf" :read="getUiRange" @change="setUiRange" @pin="togglePin" @finance="market.syncFinance()" />
 
       <h2 class="group-label">分类</h2>
       <div class="sc-st">
@@ -310,7 +277,7 @@ function disabledForData(f: RangeField): boolean {
         :counts="counts.sw"
         :model-value="screen.conditions.sw"
         :disabled="!market.swReady"
-        :disabled-reason="market.swReady ? '' : '申万行业映射尚未生成：请在电脑上运行静态数据脚本，该条件暂不可用'"
+        :disabled-reason="market.swReady ? '' : '本机暂无行业映射，请联网后重试'"
         @update:model-value="screen.conditions.sw = $event"
       />
       <MultiSelectField
@@ -339,7 +306,7 @@ function disabledForData(f: RangeField): boolean {
       <Toggle
         :model-value="screen.options.excludeSuspended"
         label="排除停牌股"
-        description="停牌股票没有最新价，默认不参与筛选"
+        description="停牌或无有效成交的股票默认不参与筛选"
         @update:model-value="screen.excludeSuspended = $event"
       />
       <Toggle
@@ -354,12 +321,12 @@ function disabledForData(f: RangeField): boolean {
       />
       </div>
       <p v-if="market.quoteTimeLabel" class="sc-source tertiary">
-        {{ market.quoteSourceLabel || '行情' }} · {{ market.quoteTimeLabel }} · 全市场 {{ market.snapshot.n.toLocaleString('en-US') }}
-        <template v-if="market.quoteSource === 'tencent'">（60 日涨幅、上市日期及东财行业等仅有历史缓存时可用）</template>
+        {{ market.quoteSourceLabel }} · 全市场 {{ market.snapshot.n.toLocaleString() }} · 财报 {{ market.financeLatestReport || "—" }}
       </p>
     </template>
     <details class="sc-source tertiary">
       <summary>动作与数据说明</summary>
+      <p>常用指标和上次筛选条件保存在本机。重置只清除条件。区间两端留空表示不限，可直接输入滑轨以外的数值。</p>
       <p>占比按筛选结果数除以当前快照中的全部股票数计算，含默认排除项。暂无结果时回到准备姿态。</p>
       <p>占比越小，打者越靠近挥棒姿势。待机时圆圈随呼吸轻微收放，数值不受影响。棒球动画由即梦 AI 生成。</p>
     </details>
@@ -367,12 +334,12 @@ function disabledForData(f: RangeField): boolean {
 
     <div class="bottom-bar bottom-bar--above-tabs">
       <button type="button" class="sc-clear" :disabled="!chips.length || swinging" @click="screen.reset()">重置</button>
-      <button type="button" class="btn sc-sort" aria-label="更改排序" :disabled="!totalCount || swinging" @click="sortOpen = true">{{ sortLabelNow }}</button>
-      <button v-if="totalCount && !resultCount" type="button" class="btn sc-go" @click="router.push('/results')">无结果 · 查看原因</button>
+      <button v-if="screen.blocked.length" class="btn sc-go" disabled>条件缺少数据</button>
+      <button v-else-if="totalCount && !resultCount" type="button" class="btn sc-go" @click="router.push('/results')">无结果 · 查看原因</button>
       <button v-else type="button" class="btn btn--primary sc-go" :disabled="!resultCount || swinging" :aria-label="resultCount ? '查看结果' : '等待行情'" @click="showResults">{{ resultCount ? '查看结果　→' : '等待行情' }}</button>
     </div>
 
-    <SortSheet v-model:open="sortOpen" />
+
   </main>
 </template>
 
@@ -380,22 +347,34 @@ function disabledForData(f: RangeField): boolean {
 .screener {
   --accent: #852c36;
   --accent-soft: #852c3614;
-  padding: var(--safe-top) 0 calc(152px + var(--safe-bottom));
+  position:fixed;inset:0;display:flex;flex-direction:column;
+  height:100vh;height:100dvh;overflow:hidden;
+  padding: var(--safe-top) 0 calc(126px + var(--safe-bottom));
   max-width: 462px;
   background:var(--bg-surface);
-  min-height:100svh;
+  min-height:0;
+}
+.screener :deep(.field) {flex:none;width:100%;height:min(86vw,37dvh);aspect-ratio:auto}
+.screener.typing{padding-bottom:0}
+.screener.typing :deep(.field){height:min(35%,214px)}
+.screener.typing .bottom-bar{visibility:hidden}
+.sc-sheet{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding:40px;z-index:1}
+.sc-tabs{overflow-x:auto;scrollbar-width:none}
+.screener .sc-tab{flex:1 0 auto;padding-inline:8px}
+@media(max-height:620px){.screener :deep(.field){height:32dvh}
+.screener :deep(.zone){max-width:55cqh}
+.screener.typing :deep(.field){height:30%}
 }
 @media (prefers-color-scheme:dark) {.screener {--accent:#f19e9f;--accent-soft:#f19e9f1f}}
 .screener button:disabled {opacity:.55}
-.sc-sheet {position:relative;margin-top:-19px;padding:14px 5% 8px;border-radius:20px 20px 0 0;background:var(--bg-surface)}
+.sc-sheet {position:relative;margin-top:-16px;padding:6px 5% 20px;border-radius:20px 20px 0 0;background:var(--bg-surface)}
 .sc-expand {display:block;width:100%;min-height:44px;margin-bottom:8px;color:var(--accent);font-weight:600;font-size:14px;border-top:1px solid var(--border-subtle)}
 .screener .bottom-bar {max-width:462px;margin:auto;gap:8px}
 .screener .sc-go {flex:1;white-space:nowrap;font-size:15px;padding:0 6px}
 .screener .sc-go.btn--primary {background:#852c36;border-color:#852c36;color:white}
-.screener .sc-sort {max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
 .sc-source {overflow-wrap:anywhere}
 .sc-source summary {cursor:pointer}
-@media(min-width:600px){.screener {margin-top:12px;border-radius:22px;overflow:clip}}
+@media(min-width:600px){.screener {border-radius:22px;overflow:clip}}
 
 .sc-tabs {
   display: flex;
@@ -443,8 +422,10 @@ function disabledForData(f: RangeField): boolean {
   align-items: center;
   margin-bottom: 0;
 }
+.sc-date{font-size:11px;color:var(--text-secondary);margin-right:auto;margin-left:12px}
+.sc-title span{font-size:13px;color:var(--accent);padding:2px 6px;border-radius:6px;background:var(--accent-soft)}
 .sc-title {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 700;
   margin: 0;
 }
@@ -483,10 +464,7 @@ function disabledForData(f: RangeField): boolean {
 .sc-st__label {
   font-weight: 500;
 }
-.sc-sort {
-  font-size: var(--fs-12);
-  padding: 0 var(--s-2);
-}
+
 .sc-go {
   padding: 0 var(--s-3);
 }
