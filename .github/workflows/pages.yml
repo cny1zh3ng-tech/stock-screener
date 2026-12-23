@@ -3,7 +3,16 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  schedule:
+    # 17:17 and 20:37 in Shanghai, with a second attempt for late data.
+    - cron: '17 9 * * 1-5'
+    - cron: '37 12 * * 1-5'
   workflow_dispatch:
+    inputs:
+      finance:
+        description: Rebuild the financial data pack now
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +34,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Prepare dated data packs
+        if: hashFiles('tools/publish-packs.cjs') != ''
+        env:
+          HITTING_SITE: https://cny1zh3ng-tech.github.io/stock-screener/
+          FORCE_FINANCE: ${{ inputs.finance }}
+        run: node tools/publish-packs.cjs --close --finance
       - run: npm run build
       - uses: actions/configure-pages@v5
         with:
