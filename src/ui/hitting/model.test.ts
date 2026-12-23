@@ -28,22 +28,40 @@ describe('Hitting • live screening', () => {
   it.each(RANGE_FIELDS)('has consistent units and precision for %s',f=>{
     const scale=scaleFor(f)
     if(!scale){
-      expect(nudge(f,{lo:null,hi:null},'lo')).toBeNull()
-      expect(nudge(f,{lo:0,hi:1},'lo')).toBe(FIELD_META[f].unit==='元'?0.1:1)
+      expect(nudge(f,{lo:null,hi:null},'lo',1)).toBeNull()
+      expect(nudge(f,{lo:null,hi:null},'hi',-1)).toBeNull()
+      expect(nudge(f,{lo:0,hi:1},'lo',1)).toBe(FIELD_META[f].unit==='元'?0.1:1)
       return
     }
     expect([10,11]).toContain(scale.count)
     expect(snapValue(scale,-1)).toBe(scale.start)
     expect(snapValue(scale,1.5)).toBe(scale.end)
-    let lo=nudge(f,{lo:null,hi:null},'lo')
-    let hi=nudge(f,{lo:null,hi:null},'hi')
+    let lo=nudge(f,{lo:null,hi:null},'lo',1)
+    let hi=nudge(f,{lo:null,hi:null},'hi',-1)
+    expect(nudge(f,{lo:null,hi:null},'lo',-1)).toBe(scale.start)
+    expect(nudge(f,{lo:null,hi:null},'hi',1)).toBe(scale.end)
     for(let j=0;j<10;j++){
-      lo=nudge(f,{lo,hi},'lo')
-      hi=nudge(f,{lo,hi},'hi')
+      lo=nudge(f,{lo,hi},'lo',1)
+      hi=nudge(f,{lo,hi},'hi',-1)
     }
     expect(lo).toBeCloseTo(scale.start+scale.gap)
     expect(hi).toBeCloseTo(scale.end-scale.gap)
-    expect(nudge(f,{lo:1,hi:1},'lo')).toBe(1)
-    expect(nudge(f,{lo:1,hi:1},'hi')).toBe(1)
+  })
+  it.each(RANGE_FIELDS)('moves either bound in both directions without crossing for %s', f => {
+    const step = scaleFor(f)?.step ?? (FIELD_META[f].unit === '元' ? 0.1 : 1)
+    const range = { lo: -1, hi: 10 }
+    for (const side of ['lo', 'hi'] as const) {
+      for (const direction of [-1, 1] as const) {
+        const value = nudge(f, range, side, direction)
+        expect(value).toBeCloseTo(range[side] + direction * step)
+        expect(nudge(f, { ...range, [side]: value }, side, direction === 1 ? -1 : 1)).toBe(range[side])
+      }
+    }
+    const equal = { lo: 0, hi: 0 }
+    expect(nudge(f,equal,'lo',1)).toBe(0)
+    expect(nudge(f,equal,'hi',-1)).toBe(0)
+    expect(nudge(f,equal,'lo',-1)).toBe(-step)
+    expect(nudge(f,equal,'hi',1)).toBe(step)
+    expect(nudge(f,{lo:0,hi:0.001},'hi',-1)).toBe(0)
   })
 })

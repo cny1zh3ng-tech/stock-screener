@@ -37,13 +37,22 @@ export function unitOf(field:RangeField){
 }
 export const fmt=(n:number)=>String(Number(n.toFixed(6)))
 export const clamp=(n:number)=>Math.max(0,Math.min(1,n))
-export function nudge(field:RangeField,r:RangeCond,side:End):number|null{
-  const scale=scaleFor(field)
-  const v=r[side]
-  const step=scale?.step??(FIELD_META[field].unit==='元'?0.1:1)
-  if(v===null&&!scale)return null
-  const n=v===null?(side==='lo'?scale!.start:scale!.end):Number(fmt(v+(side==='lo'?step:-step)))
-  return side==='lo'?Math.min(n,r.hi??Infinity):Math.max(n,r.lo??-Infinity)
+export type Direction = -1 | 1
+export function stepFor(field: RangeField) {
+  return scaleFor(field)?.step ?? (FIELD_META[field].unit === '元' ? 0.1 : 1)
+}
+export function nudge(field: RangeField, r: RangeCond, side: End, direction: Direction): number | null {
+  const value = r[side]
+  let next: number
+  if (value === null) {
+    // Unbounded sliders start at the nearest end. Amounts need an initial input.
+    const scale = scaleFor(field)
+    if (!scale) return null
+    next = side === 'lo' ? scale.start : scale.end
+  } else {
+    next = Number(fmt(value + direction * stepFor(field)))
+  }
+  return side === 'lo' ? Math.min(next, r.hi ?? Infinity) : Math.max(next, r.lo ?? -Infinity)
 }
 export function snapValue(scale:Scale,part:number){
   return Number(fmt(scale.start+Math.round(clamp(part)*(scale.count-1))*scale.gap))

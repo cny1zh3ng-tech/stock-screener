@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { RangeCond, RangeField } from '../../core/screener'
 import { FIELD_META } from '../../core/metrics'
-import { clamp, fmt, rangeText, scaleFor, nudge, snapValue, unitOf, type End } from '../hitting/model'
+import { clamp, fmt, rangeText, scaleFor, nudge, snapValue, stepFor, unitOf, type Direction, type End } from '../hitting/model'
 import InfoTip from './InfoTip.vue'
 
 const props=defineProps<{field:RangeField;modelValue:RangeCond;favorite:boolean;cover:number;total:number;open?:boolean;disabledReason:string}>()
@@ -13,7 +13,27 @@ const meta=computed(()=>FIELD_META[props.field])
 const unit=computed(()=>unitOf(props.field))
 const name=computed(()=>({roe:'净资产收益率 ROE',peTtm:'市盈率 PE'} as Record<string,string>)[props.field]||meta.value.label)
 const active=computed(()=>props.modelValue.lo!==null||props.modelValue.hi!==null)
-const ends:End[]=['lo','hi']
+const ends: End[] = ['lo', 'hi']
+const directions: Direction[] = [-1, 1]
+const readout = computed(() => {
+  const {lo,hi} = props.modelValue
+  const code = ({roe:'ROE', roa:'ROA', peTtm:'PE', pb:'PB', pcf:'PCF'} as Record<string,string>)[props.field]
+  if (!code || !active.value) return rangeText(props.modelValue, unit.value)
+  const suffix = unit.value === '%' ? '%' : ''
+  return (lo === null ? '' : fmt(lo) + suffix + ' ≤ ') + code + (hi === null ? '' : ' ≤ ' + fmt(hi) + suffix)
+})
+const stepText = computed(() => fmt(stepFor(props.field)) + (unit.value === '%' ? ' 个百分点' : unit.value))
+const ticks = computed(() => {
+  const s = scale.value
+  return s ? Array.from({length:s.count}, (_,i) => Number(fmt(s.start + i*s.gap))) : []
+})
+const struck = ref<End | null>(null)
+let release: ReturnType<typeof setTimeout> | undefined
+onBeforeUnmount(() => clearTimeout(release))
+function blocked(e: End, direction: Direction) {
+  const { lo, hi } = props.modelValue
+  return lo !== null && lo === hi && (e === 'lo' ? direction === 1 : direction === -1)
+}
 const label=(e:End)=>e==='lo'?'下限':'上限'
 const inputs:Partial<Record<End,HTMLInputElement>>={}
 const balls:Partial<Record<End,HTMLElement>>={}
@@ -52,16 +72,39 @@ function toggleSign(){
   const e=focus.value
   if(e)draft.value[e]=draft.value[e].startsWith('-')?draft.value[e].slice(1):'-'+draft.value[e]
 }
-function hit(e:End,ev:MouseEvent){
-  const n=nudge(props.field,props.modelValue,e)
-  if(n===null){inputs[e]?.focus();return}
-  if(n===props.modelValue[e])return
-  commit(e,n)
-  if(matchMedia('(prefers-reduced-motion: reduce)').matches)return
-  const bat=(ev.currentTarget as HTMLElement).querySelector('svg')
-  bat?.animate([{transform:'rotate(0)'},{transform:'rotate(16deg) translateY(1px)',offset:.32},{transform:'rotate(-2deg)',offset:.76},{transform:'rotate(0)'}],{duration:180})
-  const sign=e==='lo'?1:-1
-  balls[e]?.animate([{transform:'rotate(0deg)'},{transform:'rotate('+sign*21+'deg) translateX('+sign+'px)'},{transform:'rotate(0deg)'}],{duration:180})
+async function hit(e: End, direction: Direction, ev: MouseEvent) {
+  const button = ev.currentTarget as HTMLButtonElement
+  // Safari may leave the input focused when a button is tapped.
+  if (focus.value) inputs[focus.value]?.blur()
+  await nextTick()
+  if (blocked(e, direction)) return
+  const next = nudge(props.field, props.modelValue, e, direction)
+  if (next === null) {
+    inputs[e]?.focus()
+    return
+  }
+  if (next === props.modelValue[e]) return
+  commit(e, next)
+  if (error.value) return
+  clearTimeout(release)
+  struck.value = e
+  release = setTimeout(() => { struck.value = null }, 420)
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const bat = button.querySelector('svg')
+  const ball = balls[e]
+  bat?.getAnimations().forEach(a => a.cancel())
+  ball?.getAnimations().forEach(a => a.cancel())
+  bat?.animate([
+    { transform: 'rotate(0)' },
+    { transform: 'rotate(22deg) translateY(1px)', offset: .32 },
+    { transform: 'rotate(-4deg)', offset: .77 },
+    { transform: 'rotate(0)' },
+  ], { duration: 220 })
+  ball?.animate([
+    { transform: 'rotate(0)' },
+    { transform: 'translateX(' + direction * 2 + 'px) rotate(' + direction * 26 + 'deg)', offset: .45 },
+    { transform: 'rotate(0)' },
+  ], { duration: 230 })
 }
 function pos(e:End){
   const s=scale.value!
@@ -100,9 +143,8 @@ function key(e:End,ev:KeyboardEvent){
   if(ev.key==='Delete'||ev.key==='Backspace'){ev.preventDefault();commit(e,null);return}
   if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(ev.key))return
   ev.preventDefault()
-  const s=scale.value!, v=props.modelValue[e]
-  const d=ev.key==='ArrowLeft'||ev.key==='ArrowDown'?-1:1
-  commit(e,v===null?(e==='lo'?s.start:s.end):Number(fmt(v+d*s.step)))
+  const direction = ev.key==='ArrowLeft'||ev.key==='ArrowDown' ? -1 : 1
+  commit(e, nudge(props.field, props.modelValue, e, direction))
 }
 </script>
 <template>
@@ -123,37 +165,57 @@ function key(e:End,ev:KeyboardEvent){
       </div>
       <template v-else>
         <div class="limits">
-          <template v-for="e in ends" :key="e">
-            <input :ref="el=>inputs[e]=el as HTMLInputElement" v-model="draft[e]" class="bound num" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="done"
-              :aria-label="name+label(e)+'，'+unit" :placeholder="focus===e?label(e):'∞'" @focus="focus=e" @blur="finish(e)" @keydown.enter="inputs[e]?.blur()" />
-            <button type="button" :class="['bat',e]" :aria-label="name+(e==='lo'?'提高下限':'降低上限')" @click="hit(e,$event)"><svg viewBox="0 0 44 44" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(42 22 22)" stroke="#121f33" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">
+          <div v-for="e in ends" :key="e" class="limit" role="group" :aria-label="name+label(e)">
+            <div class="measure">{{ label(e) }}（{{ unit }}）</div>
+            <div class="control">
+              <template v-for="direction in directions" :key="direction">
+                <button type="button" :class="['bat', e, direction < 0 ? 'minus' : 'plus']"
+                  :aria-label="name + (direction < 0 ? '减小' : '增大') + label(e)"
+                  :disabled="blocked(e, direction)" @click="hit(e, direction, $event)">
+                  <span class="wood">
+                    <svg viewBox="0 0 44 44" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(42 22 22)" stroke="#121f33" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">
 <path d="M16.7 3.7Q16.7 .6 22 .6Q27.3 .6 27.3 3.7L26.6 17.2Q26 21 24.5 25L23.7 38.4H20.3L19.5 25Q18 21 17.4 17.2Z" fill="#edbc82"/>
 <path d="M24.5 2.9L23.8 15Q23.7 19 22.3 24" fill="none" stroke="#bb7c49" stroke-width="1.3"/><path d="M19.4 4L20 15.8" fill="none" stroke="#fff0ce" stroke-width="1.45"/>
 <path d="M19.7 27.5H24.3L24 39H20Z" fill="#972c35"/><path d="M20.8 32.3L23.2 31M20.9 35.6L23.1 34.5" stroke="#fff4dc" stroke-width="1.25"/>
-<rect x="18.6" y="38.8" width="6.8" height="3.9" rx="1.55" fill="#edbc82"/></g></svg></button>
-          </template>
-          <span class="measure">{{ unit }}</span>
+<rect x="18.6" y="38.8" width="6.8" height="3.9" rx="1.55" fill="#edbc82"/></g></svg>
+                  </span>
+                </button>
+                <input v-if="direction === -1" :ref="el=>inputs[e]=el as HTMLInputElement"
+                  v-model="draft[e]" class="bound num" :class="{ struck: struck===e, compact: draft[e].length>5 }"
+                  type="text" inputmode="decimal" autocomplete="off" enterkeyhint="done"
+                  :aria-label="name+label(e)+'，'+unit" :placeholder="focus===e?label(e):'∞'"
+                  @focus="focus=e" @blur="finish(e)" @keydown.enter="inputs[e]?.blur()" />
+              </template>
+            </div>
+          </div>
         </div>
         <div v-if="scale" class="slider">
           <div ref="track" class="rail" :class="{dragging:flash}" @pointerdown="down" @pointermove="move($event)" @pointerup="move($event,true);cancel()" @pointercancel="cancel" @lostpointercapture="cancel">
             <div class="base"></div>
             <div class="fill" :style="{left:pos('lo')*100+'%', right:(1-pos('hi'))*100+'%'}"></div>
-            <i v-for="j in scale.count" :key="j" :style="{left:(j-1)*100/(scale.count-1)+'%'}"></i>
+            <i v-for="(_, i) in ticks" :key="i" :class="{on:i/(ticks.length-1)>=pos('lo') && i/(ticks.length-1)<=pos('hi')}"
+              :style="{left:i*100/(ticks.length-1)+'%'}"></i>
             <button v-for="e in ends" :key="e" class="ball" type="button" role="slider" :aria-label="name+label(e)"
               :aria-valuemin="Math.min(scale.start,modelValue[e]??scale.start)" :aria-valuemax="Math.max(scale.end,modelValue[e]??scale.end)"
               :aria-valuenow="modelValue[e]??(e==='lo'?scale.start:scale.end)" :aria-valuetext="modelValue[e]===null?'不限':getText(e)+unit"
-              :style="{left:pos(e)*100+'%',zIndex:flash===e?3:1}" @keydown="key(e,$event)">
+              :style="{left:pos(e)*100+'%',zIndex:(flash??struck)===e?3:1}" @keydown="key(e,$event)">
               <img :ref="el=>balls[e]=el as HTMLElement" src="/favicon.svg" alt="" draggable="false" />
             </button>
           </div>
-          <div class="ticks num"><span>{{ scale.start }}</span><span>{{ scale.end }}</span></div>
+          <div class="ticks num" aria-hidden="true">
+            <span v-for="(tick,i) in ticks" :key="i" :class="{selected:tick===modelValue.lo || tick===modelValue.hi}"
+              :style="{left:i*100/(ticks.length-1)+'%'}">{{ tick }}</span>
+          </div>
+        </div>
+        <div class="readout">
+          <output class="num" aria-live="polite">{{ readout }}</output>
+          <span>每击 {{ stepText }}</span>
         </div>
         <div class="meta">
           <span v-if="error" role="alert">{{ error }}</span>
           <button v-else-if="focus" type="button" @pointerdown.prevent="toggleSign">± 正负切换</button>
           <span v-else>覆盖 {{ cover.toLocaleString() }} · 缺失 {{ (total-cover).toLocaleString() }}</span>
           <button v-if="active" type="button" @click="clear">清除</button>
-          <span v-else-if="scale">轻击 {{ scale.step }}{{ unit }}</span>
         </div>
       </template>
     </div>
@@ -172,25 +234,43 @@ function key(e:End,ev:KeyboardEvent){
 .pin span{background:var(--bg-sunken);border-radius:20px;color:var(--text-secondary);display:flex;gap:4px;width:60px;height:28px;padding:3px;align-items:center;font-size:11px;font-weight:600}
 .pin span:before{flex-shrink:0;content:"";width:22px;height:22px;background:#fff;box-shadow:0 1px 4px #17121825;border-radius:50%}
 .pin[aria-checked=true] span{background:#852c36;flex-direction:row-reverse;color:#fff}
-.limits{display:grid;grid-template-columns:minmax(0,1fr) 44px 42px 44px minmax(0,1fr);align-items:center}
-.bound{min-width:0;width:100%;background:var(--bg-sunken);height:42px;padding:0 3px;text-align:center;border:1px solid transparent;border-radius:11px;color:var(--text-primary);font-size:17px;font-weight:600}
-.bound:focus{border-color:var(--accent);outline:0}
+.limits{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;margin:7px -6px 0}
+.limits:after{content:'';position:absolute;left:50%;bottom:12px;height:23px;width:1px;background:var(--border-subtle)}
+.measure{text-align:center;font-size:13px;color:var(--text-secondary);margin-bottom:6px}
+.control{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center}
+.bound{min-width:0;width:100%;background:var(--bg-sunken);height:46px;padding:0 2px;text-align:center;border:1px solid transparent;border-radius:12px;color:var(--text-primary);font:600 21px -apple-system,BlinkMacSystemFont,Arial,sans-serif;letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+.bound.compact{font-size:16px}
+.bound:focus,.bound.struck{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);outline:0}
 .bound::placeholder{color:var(--text-secondary);font-weight:500}
-.bound:last-of-type{grid-column:5;grid-row:1}
-.bat{height:44px;display:grid;place-items:center;touch-action:manipulation;grid-row:1}
-.bat svg{width:35px;height:35px;transform-origin:17% 85%;overflow:visible}
-.bat.lo{grid-column:2}.bat.hi{grid-column:4;transform:scaleX(-1)}
-.measure{grid-row:1;grid-column:3;text-align:center;font-size:13px;color:var(--text-secondary)}
-.slider{padding:0 18px;margin-top:4px;user-select:none;-webkit-user-select:none}
+.bat{height:48px;display:grid;place-items:center;touch-action:manipulation;border-radius:12px;user-select:none;-webkit-user-select:none}
+.bat:active:not(:disabled){background:var(--accent-soft)}
+.limits .bat:disabled{opacity:.35}
+.wood{display:block;pointer-events:none}
+.bat svg{display:block;width:38px;height:38px;transform-origin:19% 82%;overflow:visible}
+.minus .wood{transform:scaleX(-1)}
+.slider{padding:0 16px;margin-top:10px;user-select:none;-webkit-user-select:none}
+@media(max-width:365px){
+  .limits{margin-inline:-10px;gap:5px}
+  .bat svg{width:34px;height:34px}
+  .bound{font-size:18px}
+  .bound:not(:focus){font-size:16px}
+}
 .rail{height:44px;position:relative;touch-action:pan-y;cursor:pointer}
 .rail:before{content:'';position:absolute;inset:0 -16px}
 .base,.fill,.rail i{position:absolute;top:calc(50% - 2px);border-radius:6px;height:4px;pointer-events:none}
 .base{background:var(--border-strong);width:100%}.fill{background:var(--accent)}
-.rail i{width:4px;height:9px;top:calc(50% - 4.5px);margin-left:-2px;background:var(--text-secondary)}
+.rail i{width:4px;height:8px;top:calc(50% - 4px);margin-left:-2px;background:var(--text-tertiary)}
+.rail i.on{background:var(--accent)}
 .ball{width:44px;height:44px;display:grid;place-items:center;position:absolute;top:0;margin-left:-22px;touch-action:pan-y}
-.ball img{border-radius:50%;height:25px;width:25px;box-shadow:0 1px 4px #0003;pointer-events:none}
+.ball img{border-radius:50%;height:27px;width:27px;box-shadow:0 1px 4px #0003;pointer-events:none}
 .ticks,.meta,.unavailable{font-size:12px;color:var(--text-secondary);display:flex;justify-content:space-between}
-.ticks{margin:-7px -6px 0;line-height:1.2}
+.ticks{position:relative;margin-top:-2px;height:19px;line-height:1.2}
+.ticks span{position:absolute;white-space:nowrap;transform:translateX(-50%)}
+.ticks .selected{color:var(--accent);font-weight:600}
+.readout{display:flex;align-items:center;gap:5px;justify-content:space-between;font-size:12px;color:var(--text-secondary);padding-top:6px}
+.readout output{font-size:14px;color:var(--accent);font-weight:600;overflow-wrap:anywhere}
+.readout>span{white-space:nowrap}
+@media(max-width:365px){.ticks,.readout{font-size:11px}.readout output{font-size:13px}}
 .meta{min-height:30px;padding-bottom:3px;color:var(--text-secondary)}
 .meta button,.unavailable button,.meta [role=alert]{font-size:13px;color:var(--accent);font-weight:600;min-height:34px;min-width:44px}
 .unavailable{line-height:1.5;padding:4px 0 10px;flex-wrap:wrap}

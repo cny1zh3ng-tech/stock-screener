@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 
 declare const __BUILD_ID__: string
-export const buildVersion = 'V6.0 · ' + __BUILD_ID__
+export const buildVersion = 'V6.1 · ' + __BUILD_ID__
 export const updateStatus = ref('')
 export const updateReady = ref(false)
 let work:Promise<void>|null = null
